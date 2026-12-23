@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     var body: some View {
@@ -45,22 +46,42 @@ private struct LibraryView: View {
 
 private struct SearchView: View {
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var downloads: DownloadQueueStore
     @State private var query = ""
+    @State private var selectedCollection: String?
 
     var body: some View {
         NavigationStack {
-            List(catalog.search(query)) { book in
+            List(catalog.search(query, collection: selectedCollection)) { book in
                 NavigationLink(value: book) {
                     BookRow(book: book, isSaved: catalog.isSaved(book))
                 }
+                .swipeActions(edge: .leading) {
+                    Button { downloads.enqueue(book) } label: { Label("Queue", systemImage: "arrow.down") }
+                        .tint(.blue)
+                }
             }
             .overlay {
-                if catalog.search(query).isEmpty {
+                if catalog.search(query, collection: selectedCollection).isEmpty {
                     ContentUnavailableView.search(text: query)
                 }
             }
             .navigationTitle("Search books")
             .searchable(text: $query, prompt: "Title, author, or language")
+            .toolbar {
+                if !catalog.collections.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("All collections") { selectedCollection = nil }
+                            ForEach(catalog.collections, id: \.self) { collection in
+                                Button(collection) { selectedCollection = collection }
+                            }
+                        } label: {
+                            Label("Collection", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                    }
+                }
+            }
             .navigationDestination(for: Book.self) { book in
                 BookDetailView(book: book)
             }
@@ -97,6 +118,7 @@ private struct BookRow: View {
 
 private struct BookDetailView: View {
     @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var downloads: DownloadQueueStore
     let book: Book
 
     var body: some View {
@@ -128,7 +150,19 @@ private struct BookDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Text("Book downloads will be connected to the Book Haven service in a later milestone.")
+                Button {
+                    downloads.enqueue(book)
+                } label: {
+                    Label("Add to download queue", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if let format = book.format { LabeledContent("Format", value: format.uppercased()) }
+                if let fileName = book.fileName { LabeledContent("File", value: fileName) }
+                if let collection = book.collection { LabeledContent("Collection", value: collection) }
+
+                Text("Queue entries are local until a torrent transfer engine is connected. Only download content you own or are authorized to access.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -141,12 +175,24 @@ private struct BookDetailView: View {
 }
 
 private struct SettingsView: View {
+    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var downloads: DownloadQueueStore
+    @State private var showingImporter = false
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("Catalog") {
-                    LabeledContent("Source", value: "Local starter catalog")
-                    LabeledContent("Sync", value: "Not connected")
+                    LabeledContent("Source", value: catalog.sourceName)
+                    LabeledContent("Records", value: String(catalog.books.count))
+                    Button("Import JSON manifest") { showingImporter = true }
+                    Text("Accepts an array, or an object containing books, items, records, or releases. The manifest stays on this device.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section("Downloads") {
+                    NavigationLink("Download queue") { DownloadQueueView() }
+                    LabeledContent("Queued entries", value: String(downloads.jobs.count))
                 }
                 Section("About") {
                     LabeledContent("Book Haven", value: "iOS preview")
@@ -154,7 +200,43 @@ private struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
+                if case .success(let url) = result { catalog.importManifest(from: url) }
+            }
+            .alert("Import failed", isPresented: Binding(get: { catalog.errorMessage != nil }, set: { if !$0 { catalog.errorMessage = nil } })) {
+                Button("OK", role: .cancel) { catalog.errorMessage = nil }
+            } message: { Text(catalog.errorMessage ?? "") }
         }
+    }
+}
+
+private struct DownloadQueueView: View {
+    @EnvironmentObject private var downloads: DownloadQueueStore
+
+    var body: some View {
+        List {
+            if downloads.jobs.isEmpty {
+                ContentUnavailableView("Queue is empty", systemImage: "arrow.down.circle", description: Text("Add a book with a torrent source from its detail page."))
+            } else {
+                ForEach(downloads.jobs) { job in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(job.title).font(.headline)
+                        HStack {
+                            Text(job.status.rawValue.capitalized).foregroundStyle(.secondary)
+                            Spacer()
+                            if job.status == .paused || job.status == .failed {
+                                Button("Resume") { downloads.resume(job) }
+                            } else if job.status == .queued {
+                                Button("Pause") { downloads.pause(job) }
+                            }
+                            Button("Remove", role: .destructive) { downloads.remove(job) }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .navigationTitle("Downloads")
     }
 }
 

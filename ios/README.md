@@ -6,8 +6,11 @@ The desktop app currently couples the UI to Electron, Node.js, DuckDB, and aria2
 
 - SwiftUI tabs for Library, Search, and Settings.
 - Book detail navigation.
-- A `CatalogRepository` boundary with a bundled JSON implementation.
+- A source-neutral JSON manifest importer. It accepts an array or an object containing `books`, `items`, `records`, or `releases`; each row can provide title, authors, language, format, torrent hash/URL, file path, size, index, and collection.
 - Saved-book persistence using `UserDefaults`.
+- Collection filtering and a persisted local download queue with enqueue, pause, resume, and remove controls.
+
+The queue is deliberately a coordinator boundary in this milestone. It stores user-selected jobs but does not contact peers or silently fetch content. A later transfer implementation can consume the imported torrent URL/hash after the user has confirmed the source and destination. Only use manifests and files you own or are authorized to access.
 
 ## Open in Xcode
 
@@ -17,9 +20,9 @@ Recommended deployment target: iOS 17.0.
 
 ## Next port milestones
 
-1. Add an API-backed implementation of `CatalogRepository` and select it at app startup.
-2. Add a local persistence layer using SwiftData for saved books and collections.
-3. Add a download coordinator using `URLSessionDownloadTask`; keep torrent resolution/download service-side.
+1. Replace the in-memory catalog array with SwiftData for large local indexes.
+2. Add a reviewed transfer engine or companion service behind the download coordinator.
+3. Add progress, destination selection, and file-provider export for completed files.
 4. Add authentication and offline sync once the service contract is defined.
 
 ## GitHub IPA builds
