@@ -17,10 +17,6 @@ targets:
     platform: iOS
     sources:
       - path: ios/BookHaven
-        excludes:
-          - Resources
-    resources:
-      - path: ios/BookHaven/Resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bookhaven.ios
