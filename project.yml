@@ -1,0 +1,43 @@
+name: BookHaven
+
+options:
+  deploymentTarget:
+    iOS: 17.0
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    IPHONEOS_DEPLOYMENT_TARGET: 17.0
+
+targets:
+  BookHaven:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios/BookHaven
+        excludes:
+          - Resources
+    resources:
+      - path: ios/BookHaven/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bookhaven.ios
+        PRODUCT_NAME: BookHaven
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Book Haven
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: 1,2
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: ""
+
+schemes:
+  BookHaven:
+    build:
+      targets:
+        BookHaven: all
+    run:
+      config: Debug
+    archive:
+      config: Release
