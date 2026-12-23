@@ -1,0 +1,23 @@
+[
+  {
+    "id": "sample-the-left-hand-of-darkness",
+    "title": "The Left Hand of Darkness",
+    "authors": ["Ursula K. Le Guin"],
+    "language": "English",
+    "year": 1969
+  },
+  {
+    "id": "sample-the-dispossessed",
+    "title": "The Dispossessed",
+    "authors": ["Ursula K. Le Guin"],
+    "language": "English",
+    "year": 1974
+  },
+  {
+    "id": "sample-a-wrinkle-in-time",
+    "title": "A Wrinkle in Time",
+    "authors": ["Madeleine L'Engle"],
+    "language": "English",
+    "year": 1962
+  }
+]
