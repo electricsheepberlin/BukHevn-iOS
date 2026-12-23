@@ -221,6 +221,12 @@ private struct DownloadQueueView: View {
                 ForEach(downloads.jobs) { job in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(job.title).font(.headline)
+                        if job.status == .downloading || job.progress > 0 {
+                            ProgressView(value: job.progress)
+                        }
+                        if let error = job.errorMessage {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                        }
                         HStack {
                             Text(job.status.rawValue.capitalized).foregroundStyle(.secondary)
                             Spacer()

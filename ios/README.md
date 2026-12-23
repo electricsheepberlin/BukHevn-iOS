@@ -10,7 +10,7 @@ The desktop app currently couples the UI to Electron, Node.js, DuckDB, and aria2
 - Saved-book persistence using `UserDefaults`.
 - Collection filtering and a persisted local download queue with enqueue, pause, resume, and remove controls.
 
-The queue is deliberately a coordinator boundary in this milestone. It stores user-selected jobs but does not contact peers or silently fetch content. A later transfer implementation can consume the imported torrent URL/hash after the user has confirmed the source and destination. Only use manifests and files you own or are authorized to access.
+The queue now includes a deliberately small native transfer engine for user-provided `.torrent` URLs: it supports HTTP(S) trackers, compact peer discovery, single-file torrents, piece requests, SHA-1 verification, progress, and local Documents-folder output. Magnet links, UDP trackers, encrypted peers, and multi-file torrents remain unsupported and fail with a clear queue error. Only use manifests and files you own or are authorized to access.
 
 ## Open in Xcode
 
@@ -21,8 +21,8 @@ Recommended deployment target: iOS 17.0.
 ## Next port milestones
 
 1. Replace the in-memory catalog array with SwiftData for large local indexes.
-2. Add a reviewed transfer engine or companion service behind the download coordinator.
-3. Add progress, destination selection, and file-provider export for completed files.
+2. Expand the transfer engine with UDP trackers, magnet metadata exchange, and multi-file layout.
+3. Add destination selection and file-provider export for completed files.
 4. Add authentication and offline sync once the service contract is defined.
 
 ## GitHub IPA builds
