@@ -138,7 +138,6 @@ private struct TorrentMetainfo {
         guard pieceLength > 0 else { throw TorrentEngineError.invalidMetainfo }
         self.files = files
         self.name = String(decoding: nameData, as: UTF8.self)
-        self.length = length
         self.pieceLength = Int(pieceLength)
         self.pieces = stride(from: 0, to: piecesData.count, by: 20).map { Data(piecesData[$0..<$0 + 20]) }
         self.infoHash = Data(Insecure.SHA1.hash(data: Self.infoBytes(data: data)))
@@ -276,7 +275,7 @@ private enum UDPTrackerClient {
         announce.append(uint32(1) + uint32(transaction))
         announce.append(infoHash)
         announce.append(peerID)
-        announce.append(uint64(0) + uint64(left) + uint64(0) + uint32(0) + uint32(0) + uint32(UInt32.max) + uint16(6881))
+        announce.append(uint64(0) + uint64(UInt64(max(0, left))) + uint64(0) + uint32(0) + uint32(0) + uint32(UInt32.max) + uint16(6881))
         let result = try await exchange(connection: connection, data: announce, queue: queue)
         guard result.count >= 20, uint32(result, at: 0) == 1, uint32(result, at: 4) == transaction else { throw TorrentEngineError.trackerFailed }
         let compact = result.dropFirst(20)
@@ -471,7 +470,7 @@ private final class PeerConnection {
     }
 
     private func send(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: data, completion: .contentProcessed { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             })
