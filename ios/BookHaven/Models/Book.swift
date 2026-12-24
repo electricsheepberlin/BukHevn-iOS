@@ -14,6 +14,10 @@ struct Book: Codable, Identifiable, Hashable {
     let fileIndex: Int?
     let collection: String?
 
+    var manifestURL: URL?
+    var manifestBytes: Int64?
+    var fileCount: Int64?
+
     var authorSummary: String {
         authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")
     }

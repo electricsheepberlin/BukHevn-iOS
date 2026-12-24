@@ -14,11 +14,13 @@ final class CatalogStore: ObservableObject {
     @Published var status = "Ready to import."
     @Published private(set) var busy = false
     @Published private(set) var revision = 0
+    @Published private(set) var indexID: UUID?
     private var restoration: Task<Void, Never>?
 
     private struct Snapshot: Codable {
         let name: String
         let books: [Book]
+        var indexID: UUID?
 
         static var location: URL {
             URL.applicationSupportDirectory.appendingPathComponent("Catalog.json")
@@ -54,6 +56,7 @@ final class CatalogStore: ObservableObject {
     }
 
     private func apply(_ snapshot: Snapshot) {
+        indexID = snapshot.indexID ?? UUID(uuidString: "00000000-0000-0000-0000-000000000011")
         books = snapshot.books
         sourceName = snapshot.name
         revision += 1
@@ -83,7 +86,7 @@ final class CatalogStore: ObservableObject {
                 status = "Parsing \(name) (\(size))…"
                 let repository = self.repository
                 let snapshot = try await Task.detached(priority: .userInitiated) {
-                    Snapshot(name: name, books: try repository.loadBooks(from: data))
+                    Snapshot(name: name, books: try repository.loadBooks(from: data), indexID: UUID())
                 }.value
                 status = "Saving \(snapshot.books.count) records…"
                 try await Task.detached { try snapshot.save() }.value

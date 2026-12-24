@@ -14,6 +14,16 @@ struct ContentView: View {
                 .tag(1)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
 
+            Group {
+                if let id = catalog.indexID {
+                    IndexedFilesView(id: id, sources: catalog.books).id(id)
+                } else {
+                    ContentUnavailableView("Import a JSON inventory in Settings", systemImage: "doc")
+                }
+            }
+            .tag(3)
+            .tabItem { Label("Files", systemImage: "folder") }
+
             SettingsView()
                 .tag(2)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
@@ -67,10 +77,7 @@ private struct SearchView: View {
                 NavigationLink(value: book) {
                     BookRow(book: book, isSaved: catalog.isSaved(book))
                 }
-                .swipeActions(edge: .leading) {
-                    Button { downloads.enqueue(book) } label: { Label("Queue", systemImage: "arrow.down") }
-                        .tint(.blue)
-                }
+
             }
             .overlay {
                 if results.isEmpty {
@@ -165,21 +172,12 @@ private struct BookDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button {
-                    downloads.enqueue(book)
-                } label: {
-                    Label("Add to download queue", systemImage: "arrow.down.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
+                Text("Open Files to index this inventory and choose individual files to download.")
 
                 if let format = book.format { LabeledContent("Format", value: format.uppercased()) }
                 if let fileName = book.fileName { LabeledContent("File", value: fileName) }
                 if let collection = book.collection { LabeledContent("Collection", value: collection) }
 
-                Text("Queue entries are local until a torrent transfer engine is connected. Only download content you own or are authorized to access.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -210,7 +208,7 @@ private struct SettingsView: View {
                     if let error = catalog.errorMessage {
                         Text(error).foregroundStyle(.red).textSelection(.enabled)
                     }
-                    Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Find your records in Search.")
+                    Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Use Files to index and search filenames.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -256,14 +254,17 @@ private struct DownloadQueueView: View {
                         HStack {
                             Text(job.status.rawValue.capitalized).foregroundStyle(.secondary)
                             Spacer()
-                            if job.status == .paused || job.status == .failed {
+                            if job.status == .completed, let url = job.output {
+                                ShareLink(item: url)
+                            } else if job.status == .paused || job.status == .failed {
                                 Button("Resume") { downloads.resume(job) }
-                            } else if job.status == .queued {
+                            } else if job.status == .queued || job.status == .downloading {
                                 Button("Pause") { downloads.pause(job) }
                             }
                             Button("Remove", role: .destructive) { downloads.remove(job) }
                         }
                     }
+                    .buttonStyle(.borderless)
                     .padding(.vertical, 4)
                 }
             }

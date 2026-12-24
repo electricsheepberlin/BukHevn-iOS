@@ -68,7 +68,10 @@ struct TorrentCatalogRepository: CatalogRepository {
             fileName: string(row, keys: ["fileName", "file_name", "path", "display_name"]),
             fileSize: integer64(row, keys: ["fileSize", "file_size", "data_size", "torrent_size", "size"]),
             fileIndex: integer(row, keys: ["fileIndex", "file_index", "index"]),
-            collection: string(row, keys: ["collection", "group", "group_name", "top_level_group_name"])
+            collection: string(row, keys: ["collection", "group", "group_name", "top_level_group_name"]),
+            manifestURL: string(row, keys: ["torrentURL", "torrent_url", "url"]).flatMap(URL.init(string:)),
+            manifestBytes: integer64(row, keys: ["torrent_size"]),
+            fileCount: integer64(row, keys: ["num_files"])
         )
     }
 

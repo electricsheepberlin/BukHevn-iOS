@@ -9,7 +9,11 @@ struct DownloadJob: Codable, Identifiable, Hashable {
     let id: UUID
     let bookID: String
     let title: String
-    let torrentURL: URL?
+    var selection: FileSelection?
+    var output: URL? {
+        guard let selection else { return nil }
+        return URL.documentsDirectory.appendingPathComponent(id.uuidString).appendingPathComponent(selection.name)
+    }
     let fileName: String?
     var status: DownloadStatus
     var progress: Double
@@ -26,17 +30,18 @@ final class DownloadQueueStore: ObservableObject {
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key), let saved = try? JSONDecoder().decode([DownloadJob].self, from: data) {
-            jobs = saved
+            jobs = saved.map { old in
+                var job = old
+                if job.status == .downloading || job.status == .queued { job.status = .paused }
+                return job
+            }
         }
     }
 
-    func enqueue(_ book: Book) {
-        guard book.hasDownloadSource else {
-            errorMessage = "This record has no torrent hash or download URL. Import a manifest with a source field first."
-            return
-        }
-        guard !jobs.contains(where: { $0.bookID == book.id && $0.status != .completed }) else { return }
-        let job = DownloadJob(id: UUID(), bookID: book.id, title: book.title, torrentURL: book.torrentURL, fileName: book.fileName, status: .queued, progress: 0, errorMessage: nil)
+    func enqueue(_ item: FileSelection) {
+        guard !jobs.contains(where: { $0.bookID == item.id }) else { return }
+        let job = DownloadJob(id: UUID(), bookID: item.id, title: item.name, selection: item,
+                              fileName: item.name, status: .queued, progress: 0, errorMessage: nil)
         jobs.insert(job, at: 0)
         persist()
         start(job)
@@ -63,36 +68,34 @@ final class DownloadQueueStore: ObservableObject {
     private func update(_ job: DownloadJob, status: DownloadStatus) {
         guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         jobs[index].status = status
+        jobs[index].errorMessage = nil
         persist()
     }
 
     private func start(_ job: DownloadJob) {
         guard activeTasks[job.id] == nil else { return }
-        guard let torrentURL = job.torrentURL else {
-            setFailure(job.id, message: TorrentEngineError.missingTorrentURL.localizedDescription)
+        guard let item = job.selection, let destination = job.output else {
+            setFailure(job.id, message: "Remove this old job and choose a file in Files.")
             return
         }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.run(job, torrentURL: torrentURL)
+            await self.run(job, item: item, destination: destination)
         }
         activeTasks[job.id] = task
     }
 
-    private func run(_ job: DownloadJob, torrentURL: URL) async {
+    private func run(_ job: DownloadJob, item: FileSelection, destination: URL) async {
+        guard !Task.isCancelled else { return }
         update(job, status: .downloading)
-        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let requestedName = job.fileName?.isEmpty == false ? job.fileName! : job.title
-        let safeName = URL(fileURLWithPath: requestedName).lastPathComponent.replacingOccurrences(of: "..", with: "-")
-        let destination = directory.appendingPathComponent(safeName)
         do {
-            try await engine.download(torrentURL: torrentURL, destination: destination) { [weak self] progress in
+            try await engine.download(item: item, destination: destination) { [weak self] progress in
                 Task { @MainActor [weak self] in self?.setProgress(job.id, progress: progress) }
             }
+            guard !Task.isCancelled else { return }
             update(job, status: .completed)
-        } catch is CancellationError {
-            update(job, status: .paused)
         } catch {
+            guard !Task.isCancelled else { return }
             setFailure(job.id, message: error.localizedDescription)
         }
         activeTasks[job.id] = nil

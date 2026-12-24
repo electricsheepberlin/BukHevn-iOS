@@ -26,6 +26,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test metadata indexing and selective downloads
+        run: |
+          mkdir -p "$HOME/Documents"
+          swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library \
+            ios/BookHaven/Models/Book.swift ios/BookHaven/Services/{FileIndex,PiecePlan,TorrentEngine}.swift \
+            ios/Tests/IndexChecks.swift -o "$RUNNER_TEMP/IndexChecks"
+          "$RUNNER_TEMP/IndexChecks"
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
