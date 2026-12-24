@@ -17,6 +17,18 @@ targets:
     platform: iOS
     sources:
       - path: ios/BookHaven
+    info:
+      path: ios/Info.plist
+      properties:
+        CFBundleDisplayName: Book Haven
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "11"
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: JSON manifest
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.json]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bookhaven.ios

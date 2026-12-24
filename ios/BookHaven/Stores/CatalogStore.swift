@@ -11,34 +11,89 @@ final class CatalogStore: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var sourceName = "Bundled catalog"
 
+    @Published var status = "Ready to import."
+    @Published private(set) var busy = false
+    @Published private(set) var revision = 0
+    private var restoration: Task<Void, Never>?
+
+    private struct Snapshot: Codable {
+        let name: String
+        let books: [Book]
+
+        static var location: URL {
+            URL.applicationSupportDirectory.appendingPathComponent("Catalog.json")
+        }
+
+        static func restore() throws -> Snapshot? {
+            guard FileManager.default.fileExists(atPath: location.path) else { return nil }
+            return try JSONDecoder().decode(Self.self, from: Data(contentsOf: location))
+        }
+
+        func save() throws {
+            try FileManager.default.createDirectory(at: Self.location.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try JSONEncoder().encode(self).write(to: Self.location, options: .atomic)
+        }
+    }
+
     init(repository: TorrentCatalogRepository = TorrentCatalogRepository()) {
         self.repository = repository
         self.savedBookIDs = Set(UserDefaults.standard.stringArray(forKey: savedBookIDsKey) ?? [])
         loadCatalog()
+        restoration = Task {
+            do {
+                let restored = try await Task.detached { try Snapshot.restore() }.value
+                if let saved = restored {
+                    apply(saved)
+                    status = "Restored \(saved.books.count) records."
+                }
+            } catch {
+                errorMessage = "Could not restore the saved catalog. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func apply(_ snapshot: Snapshot) {
+        books = snapshot.books
+        sourceName = snapshot.name
+        revision += 1
+        errorMessage = nil
     }
 
     func importManifest(from url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        do {
-            let data = try Data(contentsOf: url)
-            if accessed { url.stopAccessingSecurityScopedResource() }
-            let repository = repository
-            let sourceName = url.lastPathComponent
-            Task.detached(priority: .userInitiated) { [weak self] in
-                do {
-                    let imported = try repository.loadBooks(from: data)
-                    await MainActor.run {
-                        self?.books = imported
-                        self?.sourceName = sourceName
-                        self?.errorMessage = nil
-                    }
-                } catch {
-                    await MainActor.run { self?.errorMessage = error.localizedDescription }
-                }
+        guard !busy else {
+            errorMessage = "Another import is running. Please open \(url.lastPathComponent) again when it finishes."
+            return
+        }
+        busy = true
+        let name = url.lastPathComponent
+        status = "Received \(name)…"
+        Task {
+            defer { busy = false }
+            await restoration?.value
+            errorMessage = nil
+            do {
+                status = "Reading \(name)…"
+                let data = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try Data(contentsOf: url, options: .mappedIfSafe)
+                }.value
+                let size = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+                status = "Parsing \(name) (\(size))…"
+                let repository = self.repository
+                let snapshot = try await Task.detached(priority: .userInitiated) {
+                    Snapshot(name: name, books: try repository.loadBooks(from: data))
+                }.value
+                status = "Saving \(snapshot.books.count) records…"
+                try await Task.detached { try snapshot.save() }.value
+                apply(snapshot)
+                status = "Imported \(books.count) records from \(name)."
+            } catch {
+                let details = error as NSError
+                errorMessage = "\(status) \(details.localizedDescription) (\(details.domain) \(details.code))"
+                status = "Import failed. Current catalog unchanged."
             }
-        } catch {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-            errorMessage = error.localizedDescription
         }
     }
 

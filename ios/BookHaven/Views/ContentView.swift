@@ -1,17 +1,27 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @EnvironmentObject private var catalog: CatalogStore
+    @State private var tab = 0
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             LibraryView()
+                .tag(0)
                 .tabItem { Label("Library", systemImage: "books.vertical") }
 
             SearchView()
+                .tag(1)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
 
             SettingsView()
+                .tag(2)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
+        }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            tab = 2
+            catalog.importManifest(from: url)
         }
     }
 }
@@ -52,7 +62,8 @@ private struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            List(catalog.search(query, collection: selectedCollection)) { book in
+            let results = catalog.search(query, collection: selectedCollection)
+            List(results) { book in
                 NavigationLink(value: book) {
                     BookRow(book: book, isSaved: catalog.isSaved(book))
                 }
@@ -62,11 +73,15 @@ private struct SearchView: View {
                 }
             }
             .overlay {
-                if catalog.search(query, collection: selectedCollection).isEmpty {
+                if results.isEmpty {
                     ContentUnavailableView.search(text: query)
                 }
             }
             .navigationTitle("Search books")
+            .onChange(of: catalog.revision) { _, _ in
+                selectedCollection = nil
+                query = ""
+            }
             .searchable(text: $query, prompt: "Title, author, or language")
             .toolbar {
                 if !catalog.collections.isEmpty {
@@ -185,8 +200,17 @@ private struct SettingsView: View {
                 Section("Catalog") {
                     LabeledContent("Source", value: catalog.sourceName)
                     LabeledContent("Records", value: String(catalog.books.count))
-                    Button("Import JSON manifest") { showingImporter = true }
-                    Text("Accepts an array, or an object containing books, items, records, or releases. The manifest stays on this device.")
+                    Button("Import JSON manifest") {
+                        catalog.status = "Waiting for Files to return a copy…"
+                        showingImporter = true
+                    }
+                    .disabled(catalog.busy)
+                    if catalog.busy { ProgressView() }
+                    Text(catalog.status).font(.callout)
+                    if let error = catalog.errorMessage {
+                        Text(error).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Find your records in Search.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -196,19 +220,18 @@ private struct SettingsView: View {
                 }
                 Section("About") {
                     LabeledContent("Book Haven", value: "iOS preview")
-                    LabeledContent("Version", value: "0.1.0")
+                    LabeledContent("Importer", value: "Native picker · 2")
                 }
             }
             .navigationTitle("Settings")
-            .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
-                switch result {
-                case .success(let url): catalog.importManifest(from: url)
-                case .failure(let error): catalog.errorMessage = error.localizedDescription
+            .sheet(isPresented: $showingImporter) {
+                ManifestPicker { url in
+                    showingImporter = false
+                    if let url { catalog.importManifest(from: url) }
+                    else { catalog.status = "Selection cancelled." }
                 }
+                .interactiveDismissDisabled()
             }
-            .alert("Import failed", isPresented: Binding(get: { catalog.errorMessage != nil }, set: { if !$0 { catalog.errorMessage = nil } })) {
-                Button("OK", role: .cancel) { catalog.errorMessage = nil }
-            } message: { Text(catalog.errorMessage ?? "") }
         }
     }
 }
@@ -252,4 +275,5 @@ private struct DownloadQueueView: View {
 #Preview {
     ContentView()
         .environmentObject(CatalogStore())
+        .environmentObject(DownloadQueueStore())
 }
