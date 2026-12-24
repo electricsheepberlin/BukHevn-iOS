@@ -19,12 +19,25 @@ final class CatalogStore: ObservableObject {
 
     func importManifest(from url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
-            books = try repository.loadBooks(from: Data(contentsOf: url))
-            sourceName = url.lastPathComponent
-            errorMessage = nil
+            let data = try Data(contentsOf: url)
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            let repository = repository
+            let sourceName = url.lastPathComponent
+            Task.detached(priority: .userInitiated) { [weak self] in
+                do {
+                    let imported = try repository.loadBooks(from: data)
+                    await MainActor.run {
+                        self?.books = imported
+                        self?.sourceName = sourceName
+                        self?.errorMessage = nil
+                    }
+                } catch {
+                    await MainActor.run { self?.errorMessage = error.localizedDescription }
+                }
+            }
         } catch {
+            if accessed { url.stopAccessingSecurityScopedResource() }
             errorMessage = error.localizedDescription
         }
     }

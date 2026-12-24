@@ -201,7 +201,10 @@ private struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
-                if case .success(let url) = result { catalog.importManifest(from: url) }
+                switch result {
+                case .success(let url): catalog.importManifest(from: url)
+                case .failure(let error): catalog.errorMessage = error.localizedDescription
+                }
             }
             .alert("Import failed", isPresented: Binding(get: { catalog.errorMessage != nil }, set: { if !$0 { catalog.errorMessage = nil } })) {
                 Button("OK", role: .cancel) { catalog.errorMessage = nil }

@@ -36,7 +36,7 @@ struct TorrentCatalogRepository: CatalogRepository {
         let rows: [[String: Any]]
         if let array = root as? [[String: Any]] {
             rows = array
-        } else if let object = root as? [String: Any], let key = ["books", "items", "records", "releases"].first(where: { object[$0] != nil }), let array = object[key] as? [[String: Any]] {
+        } else if let object = root as? [String: Any], let key = ["books", "items", "records", "releases", "torrents", "torrent_records"].first(where: { object[$0] != nil }), let array = object[key] as? [[String: Any]] {
             rows = array
         } else {
             throw CatalogRepositoryError.invalidManifest
@@ -48,7 +48,7 @@ struct TorrentCatalogRepository: CatalogRepository {
     }
 
     private static func book(from row: [String: Any]) -> Book? {
-        let title = string(row, keys: ["title", "name", "book_title"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = string(row, keys: ["title", "name", "book_title", "display_name", "filename", "file_name"])?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let title, !title.isEmpty else { return nil }
         let hash = string(row, keys: ["infoHash", "info_hash", "btih", "hash"])?.lowercased()
         let authors: [String]
@@ -64,11 +64,11 @@ struct TorrentCatalogRepository: CatalogRepository {
             year: integer(row, keys: ["year", "出版年"]),
             format: string(row, keys: ["format", "extension"]),
             infoHash: hash,
-            torrentURL: string(row, keys: ["torrentURL", "torrent_url", "url"]).flatMap(URL.init(string:)),
-            fileName: string(row, keys: ["fileName", "file_name", "path"]),
-            fileSize: integer64(row, keys: ["fileSize", "file_size", "size"]),
+            torrentURL: string(row, keys: ["magnet_link", "magnet", "magnetURI", "torrentURL", "torrent_url", "url"]).flatMap(URL.init(string:)),
+            fileName: string(row, keys: ["fileName", "file_name", "path", "display_name"]),
+            fileSize: integer64(row, keys: ["fileSize", "file_size", "data_size", "torrent_size", "size"]),
             fileIndex: integer(row, keys: ["fileIndex", "file_index", "index"]),
-            collection: string(row, keys: ["collection", "group"])
+            collection: string(row, keys: ["collection", "group", "group_name", "top_level_group_name"])
         )
     }
 
