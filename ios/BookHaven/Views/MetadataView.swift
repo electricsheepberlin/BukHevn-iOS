@@ -31,6 +31,8 @@ struct MetadataView: View {
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
             }
             Section("2. Add book records") {
+                NavigationLink("Choose files from a .torrent") { MetadataTorrentView(id: id) }
+                    .disabled(worker != nil)
                 Button("Import metadata from Files") { inventory = false; picker = true }
                     .disabled(worker != nil)
                 Text("Choose JSON Lines, a small JSON array, or CSV with MD5 and title. Gzip is supported. For Z-Library 3, import both the records and file map.")

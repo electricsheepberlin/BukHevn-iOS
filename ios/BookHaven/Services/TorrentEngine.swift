@@ -237,7 +237,8 @@ final class TorrentTransferEngine {
                 try await connection.handshake(infoHash: torrent.infoHash, extensions: true)
                 try await connection.download(torrent: torrent, selected: selected, destination: destination, progress: progress)
                 return
-            } catch { lastError = error }
+            } catch let error as IndexError { throw error }
+            catch { lastError = error }
         }
         throw lastError
     }
@@ -453,21 +454,30 @@ private final class PeerConnection {
         for index in plan.indices {
             let offset = index * torrent.pieceLength
             let length = min(torrent.pieceLength, Int(torrent.length) - offset)
-            var piece = Data()
-            while piece.count < length {
+            if index == plan.indices.lowerBound || index % max(1, 67108864 / torrent.pieceLength) == 0 {
+                try Storage.require(selected.length - written, free: Storage.available())
+            }
+            var piece = Data(count: length)
+            var next = 0
+            var outstanding = [Data: Range<Int>]()
+            // Keep a bounded window of blocks in flight within the selected piece.
+            while next < length || !outstanding.isEmpty {
                 try Task.checkCancellation()
-                let count = min(16384, length - piece.count)
-                let packet = request(index: index, offset: piece.count, length: count)
-                try await send(packet)
-                while true {
-                    let message = try await receiveMessage()
-                    if message.id == 0 { throw TorrentEngineError.peerProtocol }
-                    if message.id != 7 { continue }
-                    guard message.payload.count == 8 + count,
-                          message.payload.prefix(8) == packet[5..<13] else { throw TorrentEngineError.peerProtocol }
-                    piece.append(message.payload.dropFirst(8))
-                    break
+                var requests = Data()
+                while outstanding.count < 16 && next < length {
+                    let count = min(16384, length - next)
+                    let packet = request(index: index, offset: next, length: count)
+                    outstanding[Data(packet[5..<13])] = next..<(next + count)
+                    requests.append(packet)
+                    next += count
                 }
+                if !requests.isEmpty { try await send(requests) }
+                let message = try await receiveMessage()
+                if message.id == 0 { throw TorrentEngineError.peerProtocol }
+                if message.id != 7 { continue }
+                guard let range = outstanding.removeValue(forKey: Data(message.payload.prefix(8))),
+                      message.payload.count == 8 + range.count else { throw TorrentEngineError.peerProtocol }
+                piece.replaceSubrange(range, with: message.payload.dropFirst(8))
             }
             guard Data(Insecure.SHA1.hash(data: piece)) == torrent.pieces[index] else { throw TorrentEngineError.peerProtocol }
             try Task.checkCancellation()

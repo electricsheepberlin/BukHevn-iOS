@@ -75,6 +75,7 @@ actor FileIndex {
                 PRIMARY KEY(source,position)) WITHOUT ROWID;
             """)
         try sql("""
+            CREATE TABLE IF NOT EXISTS imported(part TEXT PRIMARY KEY, sources INTEGER);
             CREATE TABLE IF NOT EXISTS keyed(source INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS links(source INTEGER,position INTEGER,k TEXT,name TEXT,
                 PRIMARY KEY(source,position)) WITHOUT ROWID;
@@ -219,7 +220,43 @@ actor FileIndex {
         try sql("INSERT OR IGNORE INTO keyed SELECT source FROM sources")
     }
 
-    func importTitles(_ id: UUID, url: URL, progress: @Sendable (Int) -> Void) throws -> String {
+    func metadataNeeds(_ id: UUID) throws -> MetadataNeeds {
+        try open(id)
+        try Storage.require(0, free: Storage.available())
+        try sql("BEGIN IMMEDIATE")
+        do {
+            try buildKeys()
+            try sql("COMMIT")
+        } catch {
+            try? sql("ROLLBACK")
+            throw error
+        }
+        let query = try prepare("""
+            SELECT EXISTS(SELECT 1 FROM links l WHERE k < 'z:' AND NOT EXISTS
+                (SELECT 1 FROM titles t WHERE t.k=l.k)),
+                EXISTS(SELECT 1 FROM links l WHERE k >= 'z:' AND NOT EXISTS
+                (SELECT 1 FROM maps m WHERE m.k=l.k)),
+                EXISTS(SELECT 1 FROM links l WHERE k >= 'z:' AND NOT EXISTS
+                (SELECT 1 FROM titles t WHERE t.k=l.k)), (SELECT count(*) FROM sources)
+            """)
+        defer { sqlite3_finalize(query) }
+        guard sqlite3_step(query) == SQLITE_ROW else { throw IndexError("Could not inspect index.") }
+        let sources = Int(sqlite3_column_int64(query, 3))
+        let saved = try prepare("SELECT part FROM imported WHERE sources=?")
+        defer { sqlite3_finalize(saved) }
+        try check(sqlite3_bind_int64(saved, 1, Int64(sources)))
+        var completed = Set<String>()
+        while true {
+            let result = sqlite3_step(saved)
+            if result != SQLITE_ROW { try check(result); break }
+            completed.insert(String(cString: sqlite3_column_text(saved, 0)))
+        }
+        return MetadataNeeds(records: sqlite3_column_int(query, 0) != 0,
+            map: sqlite3_column_int(query, 1) != 0, zTitles: sqlite3_column_int(query, 2) != 0,
+            sources: sources, completed: completed)
+    }
+
+    func importTitles(_ id: UUID, url: URL, part: String? = nil, progress: @Sendable (Int) -> Void) throws -> String {
         try open(id)
         try Storage.require(0, free: Storage.available())
         try sql("BEGIN IMMEDIATE")
@@ -274,6 +311,12 @@ actor FileIndex {
             guard sqlite3_step(count) == SQLITE_ROW else { throw IndexError("Could not count matches.") }
             let total = sqlite3_column_int64(count, 0)
             try check(sqlite3_reset(count))
+            if let part {
+                let save = try prepare("INSERT OR REPLACE INTO imported VALUES(?,(SELECT count(*) FROM sources))")
+                defer { sqlite3_finalize(save) }
+                try check(sqlite3_bind_text(save, 1, part, -1, transient))
+                try check(sqlite3_step(save))
+            }
             try sql("COMMIT")
             return "\(rows) rows read · \(accepted) relevant records · \(total) files with titles in this index."
         } catch {
