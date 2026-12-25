@@ -6,8 +6,8 @@ struct IndexChecks {
     static func main() async throws {
         let unknown = try TrackerReply.http(Data("d5:peers0:e".utf8))
         precondition(unknown.seeders == nil && unknown.peers.isEmpty)
-        let empty = try TrackerReply.http(Data("d8:completei0e5:peers0:e".utf8))
-        precondition(empty.seeders == 0)
+        let zeroSeeds = try TrackerReply.http(Data("d8:completei0e5:peers0:e".utf8))
+        precondition(zeroSeeds.seeders == 0)
         let peer = Data([192, 0, 2, 1, 26, 225])
         let http = try TrackerReply.http(Data("d8:completei7e5:peers6:".utf8) + peer + Data([101]))
         let packet = Data([0,0,0,1, 0,0,0,42, 0,0,0,60, 0,0,0,99, 0,0,0,9]) + peer
