@@ -3,6 +3,10 @@ import Network
 
 struct MetadataTorrentView: View {
     let id: UUID
+    @EnvironmentObject private var catalog: CatalogStore
+    @State private var suggested = Set<String>()
+    @State private var queuePosition = ""
+    @State private var fileBytes: Int64 = 0
     @StateObject private var route = Route()
     @State private var picker = false
     @State private var cellular = false
@@ -27,7 +31,8 @@ struct MetadataTorrentView: View {
                 Button("Open metadata .torrent") { picker = true }.disabled(worker != nil)
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
                 if worker != nil {
-                    if let progress { ProgressView(value: progress) }
+                    if !queuePosition.isEmpty { Text(queuePosition).font(.subheadline) }
+                    if let progress { DownloadMeter(value: progress, size: fileBytes) }
                     else { ProgressView() }
                     Button("Stop") { worker?.cancel() }
                 }
@@ -55,6 +60,14 @@ struct MetadataTorrentView: View {
                 Section("Possible matches") {
                     Text("Only files for missing record types are shown. Exact matches are known after reading each compressed file. Files are processed smallest first.")
                         .font(.caption)
+                    if !suggested.isEmpty {
+                        Text("Suggestions use indexed filenames and catalog sources. Tap any file to change your selection.")
+                            .font(.caption)
+                        Button("Clear selection") { selected.removeAll() }
+                            .disabled(worker != nil || selected.isEmpty)
+                        Button("Restore suggestions") { selected = suggested }
+                            .disabled(worker != nil)
+                    }
                     ForEach(available) { part in
                         Button {
                             if !selected.insert(part.id).inserted { selected.remove(part.id) }
@@ -62,6 +75,9 @@ struct MetadataTorrentView: View {
                             HStack {
                                 Image(systemName: selected.contains(part.id) ? "checkmark.circle.fill" : "circle")
                                 VStack(alignment: .leading) {
+                                    if suggested.contains(part.id) {
+                                        Text("Suggested").font(.caption.bold())
+                                    }
                                     Text(part.file.path).foregroundStyle(.primary)
                                     Text(part.kind.rawValue).font(.caption)
                                     Text("\(Storage.label(part.file.size)) file • \(Storage.label(part.bytes)) transfer")
@@ -114,6 +130,17 @@ struct MetadataTorrentView: View {
                 let check = try await FileIndex.shared.metadataNeeds(catalog)
                 guard check.sources > 0 else { throw IndexError("Index your book torrents first in Files.") }
                 free = try Storage.available()
+                let missing = try await FileIndex.shared.missingTitleSources(catalog)
+                let books = self.catalog.books
+                let families = Set(missing.compactMap { i -> MetadataFamily? in
+                    guard books.indices.contains(i), books[i].metadataSource != true else { return nil }
+                    let book = books[i]
+                    return MetadataFamily.identify(book.title) ??
+                        MetadataFamily.identify(book.fileName ?? "") ??
+                        MetadataFamily.identify(book.collection ?? "")
+                })
+                suggested = check.suggestions(result.1, families: families)
+                selected = suggested
                 needs = check
                 manifest = result.0
                 parts = result.1
@@ -132,6 +159,7 @@ struct MetadataTorrentView: View {
         worker = Task {
             defer {
                 worker = nil
+                queuePosition = ""
                 active = nil
                 progress = nil
                 free = try? Storage.available()
@@ -141,14 +169,17 @@ struct MetadataTorrentView: View {
                 needs = try await FileIndex.shared.metadataNeeds(id)
                 var summary = ""
                 var finished = 0
-                for part in pending {
+                for (index, part) in pending.enumerated() {
                     try Task.checkCancellation()
                     guard needs?.needs(part) == true else { continue }
+                    queuePosition = "File \(index + 1) of \(pending.count)"
+                    fileBytes = part.file.size
                     summary = try await process(part, data: manifest, allowCellular: allowCellular)
                     finished += 1
                     selected.remove(part.id)
                     free = try Storage.available()
                     needs = try await FileIndex.shared.metadataNeeds(id)
+                    suggested.formIntersection(available.map(\.id))
                 }
                 status = "Imported \(finished) files. Skipped \(pending.count - finished) no longer needed. \(summary)"
             } catch {
@@ -168,7 +199,7 @@ struct MetadataTorrentView: View {
         progress = 0
         try await TorrentTransferEngine().download(item: part.file, destination: url,
             cellular: allowCellular, supplied: data) { value in
-            Task { @MainActor in if active == part.id { progress = value } }
+            Task { @MainActor in if active == part.id && progress != nil { progress = value } }
         }
         try Task.checkCancellation()
         progress = nil

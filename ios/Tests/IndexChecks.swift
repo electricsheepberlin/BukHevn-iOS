@@ -69,9 +69,23 @@ struct IndexChecks {
         gzputs(gz, record)
         gzclose(gz)
         let before = try await store.metadataNeeds(id)
+        let missing = try await store.missingTitleSources(id)
+        precondition(missing == [1])
+        precondition(MetadataFamily.identify("pilimi-zlib-1-123.torrent") == .zlib)
+        precondition(MetadataFamily.identify("LibGen.rs non-fiction") == .nonfiction)
+        precondition(MetadataFamily.identify("libgenrs_fiction") == .fiction)
+        precondition(MetadataFamily.identify("unknown.torrent") == nil)
+        let zName = "allthethings.zlib_book.00000.dat.gz"
+        let zData = partial.replacingOccurrences(of: "\(shard.utf8.count):\(shard)", with: "\(zName.utf8.count):\(zName)")
+        let zParts = MetadataPart.list(try TorrentMetainfo(data: Data(zData.utf8)), catalog: id)
+        precondition(zParts.count == 1)
+        precondition(before.suggestions(parts + zParts, families: [.zlib]) == [zParts[0].id])
+        precondition(before.suggestions(parts + zParts, families: [.fiction]).isEmpty)
         precondition(before.needs(parts[0]) && !before.map && !before.zTitles)
         _ = try await store.importTitles(id, url: url, part: parts[0].id) { _ in }
         let after = try await reopened.metadataNeeds(id)
+        let remaining = try await reopened.missingTitleSources(id)
+        precondition(remaining.isEmpty && after.suggestions(zParts, families: [.zlib]).isEmpty)
         precondition(!after.records && after.completed.contains(parts[0].id))
         for term in ["north", "ALICE", "98765", md5] {
             let found = try await reopened.search(id, query: term, page: 0)

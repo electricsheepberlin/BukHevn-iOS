@@ -17,6 +17,7 @@ struct MetadataView: View {
     @State private var status = ""
     @State private var free: Int64?
     @State private var progress: Double?
+    @State private var fileBytes: Int64?
 
     var body: some View {
         List {
@@ -24,7 +25,7 @@ struct MetadataView: View {
                 Text("Only records matching files already in this index are retained. Import again after indexing more files. Unmatched entries keep their filenames.")
                 if let free { LabeledContent("Available", value: Storage.label(free)) }
                 if worker != nil {
-                    if let progress { ProgressView(value: progress) }
+                    if let progress { DownloadMeter(value: progress, size: fileBytes) }
                     else { ProgressView() }
                     Button("Cancel") { worker?.cancel() }
                 }
@@ -159,6 +160,8 @@ struct MetadataView: View {
             }
             do {
                 if let remote {
+                    fileBytes = remote.size
+                    progress = 0
                     status = "Downloading \(remote.name)…"
                     try await TorrentTransferEngine().download(item: remote, destination: temporary, cellular: cellular, supplied: remote.source == -1 ? manifest : nil) { value in
                         Task { @MainActor in progress = value }

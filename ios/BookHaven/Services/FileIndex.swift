@@ -220,6 +220,23 @@ actor FileIndex {
         try sql("INSERT OR IGNORE INTO keyed SELECT source FROM sources")
     }
 
+    // Source numbers are positions in the original manifest, including unindexed gaps.
+    func missingTitleSources(_ id: UUID) throws -> [Int] {
+        try open(id)
+        let statement = try prepare("""
+            SELECT source FROM sources s WHERE EXISTS (
+                SELECT 1 FROM links l WHERE l.source=s.source AND l.k < 'z:'
+                AND NOT EXISTS (SELECT 1 FROM titles t WHERE t.k=l.k))
+            """)
+        defer { sqlite3_finalize(statement) }
+        var result = [Int]()
+        while true {
+            let code = sqlite3_step(statement)
+            if code != SQLITE_ROW { try check(code); return result }
+            result.append(Int(sqlite3_column_int64(statement, 0)))
+        }
+    }
+
     func metadataNeeds(_ id: UUID) throws -> MetadataNeeds {
         try open(id)
         try Storage.require(0, free: Storage.available())

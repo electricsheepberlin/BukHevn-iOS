@@ -450,6 +450,8 @@ private final class PeerConnection {
         let handle = try FileHandle(forWritingTo: partial)
         defer { try? handle.close() }
         var written: Int64 = 0
+        progress(0)
+        var lastReport = ContinuousClock.now
         let plan = PiecePlan(start: Int(selected.offset), length: Int(selected.length), width: torrent.pieceLength)
         for index in plan.indices {
             let offset = index * torrent.pieceLength
@@ -457,6 +459,8 @@ private final class PeerConnection {
             if index == plan.indices.lowerBound || index % max(1, 67108864 / torrent.pieceLength) == 0 {
                 try Storage.require(selected.length - written, free: Storage.available())
             }
+            let slice = plan.bytes(in: index, count: length)
+            var received: Int64 = 0
             var piece = Data(count: length)
             var next = 0
             var outstanding = [Data: Range<Int>]()
@@ -478,13 +482,18 @@ private final class PeerConnection {
                 guard let range = outstanding.removeValue(forKey: Data(message.payload.prefix(8))),
                       message.payload.count == 8 + range.count else { throw TorrentEngineError.peerProtocol }
                 piece.replaceSubrange(range, with: message.payload.dropFirst(8))
+                received += Int64(range.clamped(to: slice).count)
+                let now = ContinuousClock.now
+                if now - lastReport >= .milliseconds(350), written + received < selected.length {
+                    progress(Double(written + received) / Double(selected.length))
+                    lastReport = now
+                }
             }
             guard Data(Insecure.SHA1.hash(data: piece)) == torrent.pieces[index] else { throw TorrentEngineError.peerProtocol }
             try Task.checkCancellation()
-            let slice = plan.bytes(in: index, count: length)
             try handle.write(contentsOf: piece[slice])
             written += Int64(slice.count)
-            progress(Double(written) / Double(selected.length))
+            if written == selected.length { progress(1) }
         }
         guard written == selected.length else { throw TorrentEngineError.invalidMetainfo }
         try handle.close()

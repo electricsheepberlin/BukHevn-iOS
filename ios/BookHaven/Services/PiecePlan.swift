@@ -64,3 +64,35 @@ struct MetadataNeeds {
         }
     }
 }
+
+enum MetadataFamily: Hashable {
+    case zlib, fiction, nonfiction
+
+    static func identify(_ text: String) -> MetadataFamily? {
+        let words = Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        if words.contains("zlib3") { return nil }
+        if !words.isDisjoint(with: ["zlib", "zlib2", "zlibrary"]) ||
+            (words.contains("z") && words.contains("library")) { return .zlib }
+        guard !words.isDisjoint(with: ["libgen", "libgenrs"]), !words.contains("li") else { return nil }
+        if !words.isDisjoint(with: ["updated", "nonfiction", "nonfic", "non"]) { return .nonfiction }
+        if !words.isDisjoint(with: ["fiction", "fic"]) { return .fiction }
+        return nil
+    }
+}
+
+extension MetadataNeeds {
+    func suggestions(_ parts: [MetadataPart], families: Set<MetadataFamily>) -> Set<String> {
+        Set(parts.filter { part in
+            guard needs(part) else { return false }
+            switch part.kind {
+            case .map, .zTitles: return true
+            case .experimental: return families.contains(.zlib)
+            case .records:
+                let name = part.file.name
+                if name.hasPrefix("allthethings.libgenrs_fiction.") { return families.contains(.fiction) }
+                if name.hasPrefix("allthethings.libgenrs_updated.") { return families.contains(.nonfiction) }
+                return false
+            }
+        }.map(\.id))
+    }
+}

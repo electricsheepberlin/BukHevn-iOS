@@ -340,7 +340,7 @@ private struct DownloadQueueView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(job.title).font(.headline)
                         if job.status == .downloading || job.progress > 0 {
-                            ProgressView(value: job.progress)
+                            DownloadMeter(value: job.progress, size: job.selection?.size)
                         }
                         if let error = job.errorMessage {
                             Text(error).font(.caption).foregroundStyle(.red)
@@ -371,4 +371,24 @@ private struct DownloadQueueView: View {
     ContentView()
         .environmentObject(CatalogStore())
         .environmentObject(DownloadQueueStore())
+}
+
+struct DownloadMeter: View {
+    let value: Double
+    let size: Int64?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ProgressView(value: value)
+            HStack {
+                Text(value, format: .percent.precision(.fractionLength(1)))
+                Spacer()
+                if let size {
+                    Text("\(Storage.label(Int64(Double(size) * value))) of \(Storage.label(size))")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
 }
