@@ -71,7 +71,9 @@ struct TorrentCatalogRepository: CatalogRepository {
             collection: string(row, keys: ["collection", "group", "group_name", "top_level_group_name"]),
             manifestURL: string(row, keys: ["torrentURL", "torrent_url", "url"]).flatMap(URL.init(string:)),
             manifestBytes: integer64(row, keys: ["torrent_size"]),
-            fileCount: integer64(row, keys: ["num_files"])
+            fileCount: integer64(row, keys: ["num_files"]),
+            metadataSource: (row["obsolete"] as? Bool != true) && (row["is_metadata"] as? Bool == true ||
+                title.hasPrefix("aa_derived_mirror_metadata_") || title.hasPrefix("aarecords__"))
         )
     }
 

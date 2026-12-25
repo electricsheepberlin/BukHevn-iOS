@@ -205,8 +205,10 @@ final class TorrentTransferEngine {
         throw last
     }
 
-    func download(item: FileSelection, destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let metainfoData = try await FileIndex.shared.metadata(item)
+    func download(item: FileSelection, destination: URL, cellular: Bool = true, supplied: Data? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let metainfoData: Data
+        if let supplied { metainfoData = supplied }
+        else { metainfoData = try await FileIndex.shared.metadata(item) }
         let torrent = try TorrentMetainfo(data: metainfoData)
         guard torrent.hex == item.hash, torrent.files.indices.contains(item.position) else {
             throw TorrentEngineError.invalidMetainfo
@@ -221,8 +223,8 @@ final class TorrentTransferEngine {
         var peers: [PeerAddress] = []
         for tracker in torrent.announce {
             do {
-                if tracker.scheme?.lowercased() == "udp" { peers += try await UDPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length) }
-                else if tracker.scheme?.lowercased() == "http" || tracker.scheme?.lowercased() == "https" { peers += try await HTTPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length) }
+                if tracker.scheme?.lowercased() == "udp" { peers += try await UDPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length, cellular: cellular) }
+                else if tracker.scheme?.lowercased() == "http" || tracker.scheme?.lowercased() == "https" { peers += try await HTTPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length, cellular: cellular) }
             } catch { continue }
         }
         guard !peers.isEmpty else { throw TorrentEngineError.noPeers }
@@ -230,7 +232,7 @@ final class TorrentTransferEngine {
         for peer in peers.prefix(8) {
             try Task.checkCancellation()
             do {
-                let connection = try PeerConnection(address: peer)
+                let connection = try PeerConnection(address: peer, cellular: cellular)
                 defer { connection.cancel() }
                 try await connection.handshake(infoHash: torrent.infoHash, extensions: true)
                 try await connection.download(torrent: torrent, selected: selected, destination: destination, progress: progress)

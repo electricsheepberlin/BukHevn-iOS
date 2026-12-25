@@ -1,4 +1,5 @@
 import Foundation
+import zlib
 
 @main
 struct IndexChecks {
@@ -49,6 +50,35 @@ struct IndexChecks {
             _ = try await store.add(id, source: 1, data: fixture, expected: "wrong")
             fatalError("Accepted hash mismatch")
         } catch is IndexError {}
+        let md5 = String(repeating: "a", count: 32)
+        let named = String(decoding: fixture, as: UTF8.self)
+            .replacingOccurrences(of: "5:a.txt", with: "38:\(md5)-b.pdf")
+        _ = try await store.add(id, source: 1, data: Data(named.utf8), expected: nil)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let record = """
+        {"_source":{"id":"md5:\(md5)","file_unified_data":{"title_best":"North Wind","author_best":"Alice Example","identifiers_unified":{"isbn":["98765"]}}}}
+        """
+        guard let gz = gzopen(url.path, "wb") else { fatalError("gzip fixture") }
+        gzputs(gz, record)
+        gzclose(gz)
+        _ = try await store.importTitles(id, url: url) { _ in }
+        for term in ["north", "ALICE", "98765", md5] {
+            let found = try await reopened.search(id, query: term, page: 0)
+            precondition(found.count == 1 && found[0].position == 0 && found[0].source == 1)
+            precondition(found[0].citation?.title == "North Wind")
+        }
+        try Data("md5,title,author\n\(md5),\"New, title\",Bob\nbroken".utf8).write(to: url)
+        do {
+            _ = try await store.importTitles(id, url: url) { _ in }
+            fatalError("Accepted malformed CSV")
+        } catch is IndexError {}
+        let retained = try await reopened.search(id, query: "North", page: 0)
+        precondition(retained.count == 1)
+        try Data("md5,title,author\n\(md5),\"New, title\",Bob".utf8).write(to: url)
+        _ = try await store.importTitles(id, url: url) { _ in }
+        let updated = try await reopened.search(id, query: "Bob", page: 0)
+        precondition(updated.first?.citation?.title == "New, title")
         print("Storage, piece boundaries, metadata, SQLite search and integrity checks passed")
     }
 }

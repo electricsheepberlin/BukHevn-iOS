@@ -17,6 +17,7 @@ struct Book: Codable, Identifiable, Hashable {
     var manifestURL: URL?
     var manifestBytes: Int64?
     var fileCount: Int64?
+    var metadataSource: Bool?
 
     var authorSummary: String {
         authors.isEmpty ? "Unknown author" : authors.joined(separator: ", ")

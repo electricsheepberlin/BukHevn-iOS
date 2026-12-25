@@ -111,7 +111,7 @@ private struct SearchView: View {
                 }
             }
             .navigationTitle("Search files")
-            .searchable(text: $query, prompt: "Filename or folder")
+            .searchable(text: $query, prompt: "Title, author, ISBN or path")
             .onChange(of: query) { _, _ in page = 0 }
             .onChange(of: collection) { _, _ in page = 0 }
             .toolbar {
@@ -159,6 +159,12 @@ private struct FileLink: View {
     var body: some View {
         NavigationLink {
             Form {
+                if let citation = item.citation {
+                    Section("Book") {
+                        Text(citation.title).font(.headline)
+                        Text(citation.summary).textSelection(.enabled)
+                    }
+                }
                 Section("Indexed file") {
                     Text(item.path).textSelection(.enabled)
                     LabeledContent("Size", value: Storage.label(item.size))
@@ -173,12 +179,15 @@ private struct FileLink: View {
                         .disabled(item.size == 0)
                 }
             }
-            .navigationTitle(item.name)
+            .navigationTitle(item.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name).font(.headline)
+                    Text(item.displayTitle).font(.headline)
+                    if let citation = item.citation {
+                        Text(citation.summary).font(.subheadline).foregroundStyle(.secondary)
+                    }
                     if item.path != item.name {
                         Text((item.path as NSString).deletingLastPathComponent).lineLimit(2)
                     }
@@ -291,6 +300,11 @@ private struct SettingsView: View {
                     Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Index filenames in Files, then open Search.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                if let id = catalog.indexID {
+                    Section("Book metadata") {
+                        NavigationLink("Match titles and authors") { MetadataView(id: id) }
+                    }
                 }
                 Section("Downloads") {
                     NavigationLink("Download queue") { DownloadQueueView() }

@@ -1,7 +1,7 @@
 import SwiftUI
 import Network
 
-private final class Route: ObservableObject {
+final class Route: ObservableObject {
     @Published var current: NWPath?
     private let monitor = NWPathMonitor()
     init() {
@@ -76,7 +76,8 @@ struct IndexedFilesView: View {
                 Section("Indexed files · page \(page + 1)") {
                     ForEach(results.prefix(100), id: \.self) { item in
                         VStack(alignment: .leading) {
-                            Text(item.path).font(.headline)
+                            Text(item.displayTitle).font(.headline)
+                            if let citation = item.citation { Text(citation.summary).font(.caption) }
                             Text(sources[item.source].title).font(.caption)
                             Button("Download \(Storage.label(item.size))") { downloads.enqueue(item) }
                                 .disabled(item.size == 0 || downloads.jobs.contains { $0.bookID == item.id })
@@ -88,7 +89,7 @@ struct IndexedFilesView: View {
                 }
             }
             .navigationTitle("Files")
-            .searchable(text: $query, prompt: "Search filenames and folders")
+            .searchable(text: $query, prompt: "Title, author or path")
             .onChange(of: query) { _, _ in page = 0 }
             .task {
                 do {

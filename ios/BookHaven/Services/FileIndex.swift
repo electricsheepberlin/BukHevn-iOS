@@ -37,6 +37,8 @@ struct FileSelection: Codable, Hashable, Identifiable {
     let path: String
     let size: Int64
     let hash: String
+    var citation: Citation?
+    var displayTitle: String { citation?.title ?? name }
     var id: String { "\(hash):\(position)" }
     var name: String { String(path.split(separator: "/").last ?? "file") }
 }
@@ -71,6 +73,18 @@ actor FileIndex {
             CREATE TABLE IF NOT EXISTS sources(source INTEGER PRIMARY KEY, hash TEXT, metadata BLOB, count INTEGER);
             CREATE TABLE IF NOT EXISTS files(source INTEGER, position INTEGER, path TEXT, size INTEGER,
                 PRIMARY KEY(source,position)) WITHOUT ROWID;
+            """)
+        try sql("""
+            CREATE TABLE IF NOT EXISTS keyed(source INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS links(source INTEGER,position INTEGER,k TEXT,name TEXT,
+                PRIMARY KEY(source,position)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS link_key ON links(k);
+            CREATE TABLE IF NOT EXISTS titles(k TEXT PRIMARY KEY,digest TEXT,info TEXT,terms TEXT,conflict INTEGER);
+            CREATE TABLE IF NOT EXISTS maps(k TEXT PRIMARY KEY,digest TEXT,name TEXT,conflict INTEGER);
+            CREATE VIEW IF NOT EXISTS resolved AS
+                SELECT l.source,l.position,t.info,t.terms FROM links l JOIN titles t USING(k)
+                LEFT JOIN maps m USING(k)
+                WHERE t.conflict=0 AND (l.name='' OR (m.name=l.name AND m.digest=t.digest AND m.conflict=0));
             """)
         current = id
     }
@@ -135,20 +149,136 @@ actor FileIndex {
         // Only integer inventory offsets enter SQL. Apply the filter before pagination.
         let scope = sources.map { " AND f.source IN (" + $0.map(String.init).joined(separator: ",") + ")" } ?? ""
         let statement = try prepare("""
-            SELECT f.source,position,path,size,hash FROM files f JOIN sources USING(source)
-            WHERE instr(lower(path),lower(?)) > 0\(scope) ORDER BY f.source,position LIMIT 101 OFFSET ?
+            SELECT f.source,f.position,path,size,hash,t.info FROM files f JOIN sources USING(source)
+            LEFT JOIN links l ON l.source=f.source AND l.position=f.position
+            LEFT JOIN maps m ON m.k=l.k
+            LEFT JOIN titles t ON t.k=l.k AND t.conflict=0
+                AND (l.name='' OR (m.name=l.name AND m.digest=t.digest AND m.conflict=0))
+            WHERE (instr(lower(path),lower(?1)) > 0 OR instr(t.terms,?1)>0)\(scope) ORDER BY f.source,f.position LIMIT 101 OFFSET ?
             """)
         defer { sqlite3_finalize(statement) }
-        try check(sqlite3_bind_text(statement, 1, query, -1, transient))
+        try check(sqlite3_bind_text(statement, 1, query.lowercased(), -1, transient))
         try check(sqlite3_bind_int64(statement, 2, Int64(page * 100)))
         var rows = [FileSelection]()
         while true {
             try Task.checkCancellation()
             let code = sqlite3_step(statement)
             if code != SQLITE_ROW { try check(code); return rows }
+            var citation: Citation?
+            if let info = sqlite3_column_text(statement, 5) {
+                citation = try JSONDecoder().decode(Citation.self, from: Data(String(cString: info).utf8))
+            }
             rows.append(FileSelection(catalog: id, source: Int(sqlite3_column_int64(statement, 0)),
                 position: Int(sqlite3_column_int64(statement, 1)), path: String(cString: sqlite3_column_text(statement, 2)),
-                size: sqlite3_column_int64(statement, 3), hash: String(cString: sqlite3_column_text(statement, 4))))
+                size: sqlite3_column_int64(statement, 3), hash: String(cString: sqlite3_column_text(statement, 4)), citation: citation))
+        }
+    }
+
+
+    func shards(_ id: UUID) throws -> [FileSelection] {
+        try open(id)
+        let stmt = try prepare("""
+            SELECT f.source,position,path,size,hash FROM files f JOIN sources USING(source)
+            WHERE path LIKE '%aarecords__%' OR path LIKE '%allthethings.%' OR path LIKE '%zlib3_records%'
+            """)
+        defer { sqlite3_finalize(stmt) }
+        var result = [FileSelection]()
+        while true {
+            try Task.checkCancellation()
+            let code = sqlite3_step(stmt)
+            if code != SQLITE_ROW { try check(code); return result }
+            let item = FileSelection(catalog: id, source: Int(sqlite3_column_int64(stmt, 0)),
+                position: Int(sqlite3_column_int64(stmt, 1)), path: String(cString: sqlite3_column_text(stmt, 2)),
+                size: sqlite3_column_int64(stmt, 3), hash: String(cString: sqlite3_column_text(stmt, 4)))
+            if item.name.range(of: Bibliography.shard, options: .regularExpression) != nil { result.append(item) }
+        }
+    }
+
+    // Backfill build 13 databases once per torrent. The original file positions stay unchanged.
+    private func buildKeys() throws {
+        let files = try prepare("""
+            SELECT source,position,path FROM files WHERE source NOT IN (SELECT source FROM keyed)
+            """)
+        defer { sqlite3_finalize(files) }
+        let insert = try prepare("INSERT INTO links VALUES(?,?,?,?)")
+        defer { sqlite3_finalize(insert) }
+        while true {
+            try Task.checkCancellation()
+            let code = sqlite3_step(files)
+            if code != SQLITE_ROW { try check(code); break }
+            let path = String(cString: sqlite3_column_text(files, 2))
+            let name = String(path.split(separator: "/").last ?? "")
+            guard let key = Bibliography.key(for: name) else { continue }
+            try check(sqlite3_bind_int64(insert, 1, sqlite3_column_int64(files, 0)))
+            try check(sqlite3_bind_int64(insert, 2, sqlite3_column_int64(files, 1)))
+            try check(sqlite3_bind_text(insert, 3, key, -1, transient))
+            try check(sqlite3_bind_text(insert, 4, key.hasPrefix("z:") ? name : "", -1, transient))
+            try check(sqlite3_step(insert))
+            try check(sqlite3_reset(insert))
+        }
+        try sql("INSERT OR IGNORE INTO keyed SELECT source FROM sources")
+    }
+
+    func importTitles(_ id: UUID, url: URL, progress: @Sendable (Int) -> Void) throws -> String {
+        try open(id)
+        try Storage.require(0, free: Storage.available())
+        try sql("BEGIN IMMEDIATE")
+        do {
+            try buildKeys()
+            let match = try prepare("SELECT 1 FROM links WHERE k=? LIMIT 1")
+            defer { sqlite3_finalize(match) }
+            let book = try prepare("""
+                INSERT INTO titles VALUES(?,?,?,?,0)
+                ON CONFLICT(k) DO UPDATE SET info=excluded.info, terms=excluded.terms,
+                conflict=(titles.conflict OR titles.digest!=excluded.digest)
+                """)
+            defer { sqlite3_finalize(book) }
+            let map = try prepare("""
+                INSERT INTO maps VALUES(?,?,?,0)
+                ON CONFLICT(k) DO UPDATE SET conflict=(maps.conflict OR maps.digest!=excluded.digest OR maps.name!=excluded.name)
+                """)
+            defer { sqlite3_finalize(map) }
+            var rows = 0, accepted = 0, recognized = 0
+            try Bibliography.read(url) { row in
+                rows += 1
+                if rows % 2000 == 0 {
+                    try Task.checkCancellation()
+                    try Storage.require(0, free: Storage.available())
+                    progress(rows)
+                }
+                guard let record = Bibliography.record(row) else { return }
+                recognized += 1
+                try check(sqlite3_bind_text(match, 1, record.key, -1, transient))
+                let found = sqlite3_step(match)
+                try check(sqlite3_reset(match))
+                guard found == SQLITE_ROW else { try check(found); return }
+                let stmt = record.citation == nil ? map : book
+                try check(sqlite3_bind_text(stmt, 1, record.key, -1, transient))
+                try check(sqlite3_bind_text(stmt, 2, record.hash, -1, transient))
+                if let citation = record.citation {
+                    let json = String(decoding: try JSONEncoder().encode(citation), as: UTF8.self)
+                    let terms = (citation.title + " " + citation.summary).lowercased()
+                    try check(sqlite3_bind_text(stmt, 3, json, -1, transient))
+                    try check(sqlite3_bind_text(stmt, 4, terms, -1, transient))
+                } else {
+                    try check(sqlite3_bind_text(stmt, 3, record.filename, -1, transient))
+                }
+                try check(sqlite3_step(stmt))
+                try check(sqlite3_reset(stmt))
+                accepted += 1
+            }
+            guard recognized > 0 else { throw IndexError("No supported book records or file mappings found.") }
+            try Task.checkCancellation()
+            let count = try prepare("SELECT count(*) FROM resolved")
+            defer { sqlite3_finalize(count) }
+            guard sqlite3_step(count) == SQLITE_ROW else { throw IndexError("Could not count matches.") }
+            let total = sqlite3_column_int64(count, 0)
+            try check(sqlite3_reset(count))
+            try sql("COMMIT")
+            return "\(rows) rows read · \(accepted) relevant records · \(total) files with titles in this index."
+        } catch {
+            try? sql("ROLLBACK")
+            throw error
         }
     }
 

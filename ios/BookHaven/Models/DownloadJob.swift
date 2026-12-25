@@ -40,7 +40,7 @@ final class DownloadQueueStore: ObservableObject {
 
     func enqueue(_ item: FileSelection) {
         guard !jobs.contains(where: { $0.bookID == item.id }) else { return }
-        let job = DownloadJob(id: UUID(), bookID: item.id, title: item.name, selection: item,
+        let job = DownloadJob(id: UUID(), bookID: item.id, title: item.displayTitle, selection: item,
                               fileName: item.name, status: .queued, progress: 0, errorMessage: nil)
         jobs.insert(job, at: 0)
         persist()

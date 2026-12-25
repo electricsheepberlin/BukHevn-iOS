@@ -3,12 +3,13 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ManifestPicker: UIViewControllerRepresentable {
+    var metadata = false
     let finish: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: metadata ? [.data] : [.json], asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker
