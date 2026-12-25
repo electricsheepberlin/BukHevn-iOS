@@ -100,14 +100,24 @@ final class CatalogStore: ObservableObject {
         }
     }
 
-    func search(_ query: String) -> [Book] {
-        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return books }
-        return books.filter { $0.searchableText.localizedCaseInsensitiveContains(normalized) }
+    @Published private(set) var savedFiles: [FileSelection] = {
+        guard let data = UserDefaults.standard.data(forKey: "bookHaven.savedFiles") else { return [] }
+        return (try? JSONDecoder().decode([FileSelection].self, from: data)) ?? []
+    }()
+
+    func isSaved(_ file: FileSelection) -> Bool {
+        savedFiles.contains { $0.id == file.id }
     }
 
-    func search(_ query: String, collection: String?) -> [Book] {
-        search(query).filter { collection == nil || $0.collection == collection }
+    func toggleSaved(_ file: FileSelection) {
+        if isSaved(file) {
+            savedFiles.removeAll { $0.id == file.id }
+        } else {
+            savedFiles.append(file)
+        }
+        if let data = try? JSONEncoder().encode(savedFiles) {
+            UserDefaults.standard.set(data, forKey: "bookHaven.savedFiles")
+        }
     }
 
     var savedBooks: [Book] {

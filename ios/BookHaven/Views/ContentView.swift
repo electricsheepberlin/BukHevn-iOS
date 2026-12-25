@@ -11,6 +11,7 @@ struct ContentView: View {
                 .tabItem { Label("Library", systemImage: "books.vertical") }
 
             SearchView()
+                .id(catalog.indexID)
                 .tag(1)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
 
@@ -42,16 +43,19 @@ private struct LibraryView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if catalog.savedBooks.isEmpty {
+                if catalog.savedFiles.isEmpty && catalog.savedBooks.isEmpty {
                     ContentUnavailableView(
                         "No saved books",
                         systemImage: "books.vertical",
                         description: Text("Use the bookmark button on a book to save it here.")
                     )
                 } else {
-                    List(catalog.savedBooks) { book in
-                        NavigationLink(value: book) {
-                            BookRow(book: book, isSaved: true)
+                    List {
+                        ForEach(catalog.savedFiles) { FileLink(item: $0) }
+                        ForEach(catalog.savedBooks) { book in
+                            NavigationLink(value: book) {
+                                BookRow(book: book, isSaved: true)
+                            }
                         }
                     }
                 }
@@ -66,46 +70,122 @@ private struct LibraryView: View {
 
 private struct SearchView: View {
     @EnvironmentObject private var catalog: CatalogStore
-    @EnvironmentObject private var downloads: DownloadQueueStore
     @State private var query = ""
-    @State private var selectedCollection: String?
+    @State private var collection: String?
+    @State private var page = 0
+    @State private var files = [FileSelection]()
+    @State private var loading = true
+    @State private var failure: String?
+
+    private struct Request: Equatable {
+        let query: String
+        let collection: String?
+        let page: Int
+    }
 
     var body: some View {
+        let request = Request(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                              collection: collection, page: page)
         NavigationStack {
-            let results = catalog.search(query, collection: selectedCollection)
-            List(results) { book in
-                NavigationLink(value: book) {
-                    BookRow(book: book, isSaved: catalog.isSaved(book))
-                }
-
+            List {
+                if page > 0 { Button("Previous page") { page -= 1 } }
+                ForEach(files.prefix(100), id: \.self) { item in FileLink(item: item) }
+                if files.count > 100 { Button("Next page") { page += 1 } }
             }
             .overlay {
-                if results.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .navigationTitle("Search books")
-            .onChange(of: catalog.revision) { _, _ in
-                selectedCollection = nil
-                query = ""
-            }
-            .searchable(text: $query, prompt: "Title, author, or language")
-            .toolbar {
-                if !catalog.collections.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button("All collections") { selectedCollection = nil }
-                            ForEach(catalog.collections, id: \.self) { collection in
-                                Button(collection) { selectedCollection = collection }
-                            }
-                        } label: {
-                            Label("Collection", systemImage: "line.3.horizontal.decrease.circle")
-                        }
+                if catalog.indexID == nil {
+                    ContentUnavailableView("Import a JSON inventory in Settings", systemImage: "doc")
+                } else if loading {
+                    ProgressView("Searching files…")
+                } else if let failure {
+                    ContentUnavailableView("Search failed", systemImage: "exclamationmark.triangle",
+                                           description: Text(failure))
+                } else if files.isEmpty && page == 0 {
+                    if request.query.isEmpty && collection == nil {
+                        ContentUnavailableView("No indexed files", systemImage: "folder",
+                            description: Text("In Files, tap Index filenames. Discovered files will appear here."))
+                    } else {
+                        ContentUnavailableView("No matching files", systemImage: "magnifyingglass",
+                            description: Text("Try another filename or collection."))
                     }
                 }
             }
-            .navigationDestination(for: Book.self) { book in
-                BookDetailView(book: book)
+            .navigationTitle("Search files")
+            .searchable(text: $query, prompt: "Filename or folder")
+            .onChange(of: query) { _, _ in page = 0 }
+            .onChange(of: collection) { _, _ in page = 0 }
+            .toolbar {
+                if !catalog.collections.isEmpty {
+                    Menu {
+                        Button("All collections") { collection = nil }
+                        ForEach(catalog.collections, id: \.self) { group in
+                            Button(group) { collection = group }
+                        }
+                    } label: {
+                        Label(collection ?? "Collection", systemImage: collection == nil ?
+                              "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    }
+                }
+            }
+            .task(id: request) {
+                guard let id = catalog.indexID else { return }
+                loading = true
+                files = []
+                failure = nil
+                do {
+                    if !request.query.isEmpty { try await Task.sleep(for: .milliseconds(200)) }
+                    let indices = request.collection.map { name in
+                        catalog.books.indices.filter { catalog.books[$0].collection == name }
+                    }
+                    let matches = try await FileIndex.shared.search(id, query: request.query,
+                                                                     page: request.page, sources: indices)
+                    try Task.checkCancellation()
+                    files = matches
+                } catch {
+                    if Task.isCancelled { return }
+                    failure = error.localizedDescription
+                }
+                loading = false
+            }
+        }
+    }
+}
+
+private struct FileLink: View {
+    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var downloads: DownloadQueueStore
+    let item: FileSelection
+
+    var body: some View {
+        NavigationLink {
+            Form {
+                Section("Indexed file") {
+                    Text(item.path).textSelection(.enabled)
+                    LabeledContent("Size", value: Storage.label(item.size))
+                }
+                Button(catalog.isSaved(item) ? "Remove from library" : "Save to library") {
+                    catalog.toggleSaved(item)
+                }
+                if downloads.jobs.contains(where: { $0.bookID == item.id }) {
+                    NavigationLink("View downloads") { DownloadQueueView() }
+                } else {
+                    Button("Download this file") { downloads.enqueue(item) }
+                        .disabled(item.size == 0)
+                }
+            }
+            .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name).font(.headline)
+                    if item.path != item.name {
+                        Text((item.path as NSString).deletingLastPathComponent).lineLimit(2)
+                    }
+                    Text(Storage.label(item.size)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if catalog.isSaved(item) { Image(systemName: "bookmark.fill") }
             }
         }
     }
@@ -208,7 +288,7 @@ private struct SettingsView: View {
                     if let error = catalog.errorMessage {
                         Text(error).foregroundStyle(.red).textSelection(.enabled)
                     }
-                    Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Use Files to index and search filenames.")
+                    Text("You can also select a JSON file in Files and choose Share → Book Haven. A successful import replaces the current catalog. Index filenames in Files, then open Search.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

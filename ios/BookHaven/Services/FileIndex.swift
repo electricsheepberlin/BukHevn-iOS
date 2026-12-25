@@ -130,11 +130,13 @@ actor FileIndex {
         }
     }
 
-    func search(_ id: UUID, query: String, page: Int) throws -> [FileSelection] {
+    func search(_ id: UUID, query: String, page: Int, sources: [Int]? = nil) throws -> [FileSelection] {
         try open(id)
+        // Only integer inventory offsets enter SQL. Apply the filter before pagination.
+        let scope = sources.map { " AND f.source IN (" + $0.map(String.init).joined(separator: ",") + ")" } ?? ""
         let statement = try prepare("""
             SELECT f.source,position,path,size,hash FROM files f JOIN sources USING(source)
-            WHERE instr(lower(path),lower(?)) > 0 ORDER BY f.source,position LIMIT 101 OFFSET ?
+            WHERE instr(lower(path),lower(?)) > 0\(scope) ORDER BY f.source,position LIMIT 101 OFFSET ?
             """)
         defer { sqlite3_finalize(statement) }
         try check(sqlite3_bind_text(statement, 1, query, -1, transient))
