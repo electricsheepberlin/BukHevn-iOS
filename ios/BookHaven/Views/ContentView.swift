@@ -342,6 +342,9 @@ private struct DownloadQueueView: View {
                         if job.status == .downloading || job.progress > 0 {
                             DownloadMeter(value: job.progress, size: job.selection?.size)
                         }
+                        if let message = downloads.swarm[job.id] {
+                            Text(message).font(.footnote).textSelection(.enabled)
+                        }
                         if let error = job.errorMessage {
                             Text(error).font(.caption).foregroundStyle(.red)
                         }

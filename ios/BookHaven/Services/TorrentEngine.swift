@@ -8,7 +8,6 @@ enum TorrentEngineError: LocalizedError {
     case multiFileNotSupported
     case noHTTPTracker
     case trackerFailed
-    case noPeers
     case peerProtocol
     case encryptedPeerUnsupported
 
@@ -17,9 +16,8 @@ enum TorrentEngineError: LocalizedError {
         case .missingTorrentURL: "This record needs a direct .torrent URL to download."
         case .invalidMetainfo: "The torrent metainfo is invalid or missing its info dictionary."
         case .multiFileNotSupported: "Multi-file torrents are not supported by this iOS engine yet."
-        case .noHTTPTracker: "This torrent does not advertise an HTTP tracker."
+        case .noHTTPTracker: "This torrent has no supported UDP or HTTP tracker."
         case .trackerFailed: "The tracker did not return a usable peer list."
-        case .noPeers: "The tracker returned no peers."
         case .peerProtocol: "The peer closed the connection or sent an invalid BitTorrent message."
         case .encryptedPeerUnsupported: "This peer requires MSE/PE protocol encryption, which is not enabled in this build."
         }
@@ -181,17 +179,111 @@ private enum BencodeWriter {
     }
 }
 
-private struct PeerAddress { let host: String; let port: UInt16 }
+struct PeerAddress: Hashable { let host: String; let port: UInt16 }
+
+typealias TorrentStatus = @MainActor @Sendable (String) -> Void
+
+struct TrackerReply {
+    let seeders: Int64?
+    let peers: [PeerAddress]
+
+    init(seeders: Int64?, compact: Data) throws {
+        guard compact.count.isMultiple(of: 6) else { throw TorrentEngineError.trackerFailed }
+        self.seeders = seeders
+        self.peers = stride(from: 0, to: compact.count, by: 6).compactMap { offset in
+            let bytes = Array(compact[offset..<(offset + 6)])
+            let port = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+            guard port != 0 else { return nil }
+            return PeerAddress(host: bytes[0...3].map(String.init).joined(separator: "."), port: port)
+        }
+    }
+
+    static func http(_ data: Data) throws -> TrackerReply {
+        var parser = BencodeParser(data: data)
+        guard let parsed = try? parser.parse(), case .dictionary(let root) = parsed else {
+            throw TorrentEngineError.trackerFailed
+        }
+        if case .bytes(let reason) = root[Data("failure reason".utf8)] {
+            throw IndexError("Tracker rejected request. " + String(decoding: reason.prefix(160), as: UTF8.self))
+        }
+        guard case .bytes(let compact) = root[Data("peers".utf8)] else {
+            throw TorrentEngineError.trackerFailed
+        }
+        var seeds: Int64?
+        if case .integer(let count) = root[Data("complete".utf8)], count >= 0 { seeds = count }
+        return try TrackerReply(seeders: seeds, compact: compact)
+    }
+
+    static func udp(_ data: Data, transaction: UInt32) throws -> TrackerReply {
+        guard data.count >= 20, UDPTrackerClient.uint32(data, at: 0) == 1,
+              UDPTrackerClient.uint32(data, at: 4) == transaction else { throw TorrentEngineError.trackerFailed }
+        return try TrackerReply(seeders: Int64(UDPTrackerClient.uint32(data, at: 16)),
+                                compact: Data(data.dropFirst(20)))
+    }
+}
+
+struct Swarm {
+    private(set) var peers = [PeerAddress]()
+    private var seen = Set<PeerAddress>()
+    private(set) var seeds: Int64?
+    var replies = 0
+    var failures = 0
+
+    mutating func add(_ reply: TrackerReply) {
+        replies += 1
+        if let value = reply.seeders { seeds = max(seeds ?? 0, value) }
+        for peer in reply.peers where seen.insert(peer).inserted { peers.append(peer) }
+    }
+
+    var summary: String {
+        let count = seeds.map { String($0) } ?? "unknown"
+        let label = replies > 1 ? "Seeders (highest report)" : "Reported seeders"
+        return "\(label) \(count) · \(peers.count) peers found\nTrackers \(replies) replied · \(failures) failed"
+    }
+
+    static func discover(_ urls: [URL], hash: Data, left: Int64, cellular: Bool,
+                         status: TorrentStatus) async throws -> Swarm {
+        var seen = Set<URL>()
+        let trackers = urls.filter { ["udp","https","http"].contains($0.scheme?.lowercased() ?? "") && seen.insert($0).inserted }
+        guard !trackers.isEmpty else { throw TorrentEngineError.noHTTPTracker }
+        var swarm = Swarm()
+        var failure = ""
+        for (i, url) in trackers.enumerated() {
+            try Task.checkCancellation()
+            let host = url.host ?? "tracker"
+            await status("\(swarm.summary)\nContacting \(host) (\(i + 1)/\(trackers.count))…")
+            do {
+                let reply: TrackerReply
+                if url.scheme?.lowercased() == "udp" {
+                    reply = try await UDPTrackerClient.announce(tracker: url, infoHash: hash, left: left, cellular: cellular)
+                } else {
+                    reply = try await HTTPTrackerClient.announce(tracker: url, infoHash: hash, left: left, cellular: cellular)
+                }
+                swarm.add(reply)
+            } catch {
+                try Task.checkCancellation()
+                swarm.failures += 1
+                failure = "\(host) • \(error.localizedDescription)"
+            }
+        }
+        await status(swarm.summary)
+        guard swarm.replies > 0 else { throw IndexError("No tracker replied successfully. \(failure)") }
+        guard !swarm.peers.isEmpty else {
+            throw IndexError("No usable IPv4 peers returned. " + failure)
+        }
+        return swarm
+    }
+}
 
 final class TorrentTransferEngine {
-    static func metadata(_ book: Book, cellular: Bool) async throws -> Data {
+    static func metadata(_ book: Book, cellular: Bool, status: TorrentStatus = { _ in }) async throws -> Data {
         var last: Error = TorrentEngineError.missingTorrentURL
         for url in [book.manifestURL, book.torrentURL].compactMap({ $0 }) {
             try Task.checkCancellation()
             do {
                 let data: Data
                 if url.scheme?.lowercased() == "magnet" {
-                    data = try await MagnetMetadataFetcher().fetch(magnet: url, cellular: cellular)
+                    data = try await MagnetMetadataFetcher().fetch(magnet: url, cellular: cellular, status: status)
                 } else {
                     data = try await fetchHTTP(url, cellular: cellular)
                 }
@@ -205,7 +297,7 @@ final class TorrentTransferEngine {
         throw last
     }
 
-    func download(item: FileSelection, destination: URL, cellular: Bool = true, supplied: Data? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
+    func download(item: FileSelection, destination: URL, cellular: Bool = true, supplied: Data? = nil, status: @escaping TorrentStatus = { _ in }, progress: @escaping @Sendable (Double) -> Void) async throws {
         let metainfoData: Data
         if let supplied { metainfoData = supplied }
         else { metainfoData = try await FileIndex.shared.metadata(item) }
@@ -219,99 +311,98 @@ final class TorrentTransferEngine {
         }
         try Storage.require(item.size, free: Storage.available())
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard !torrent.announce.isEmpty else { throw TorrentEngineError.noHTTPTracker }
-        var peers: [PeerAddress] = []
-        for tracker in torrent.announce {
-            do {
-                if tracker.scheme?.lowercased() == "udp" { peers += try await UDPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length, cellular: cellular) }
-                else if tracker.scheme?.lowercased() == "http" || tracker.scheme?.lowercased() == "https" { peers += try await HTTPTrackerClient.announce(tracker: tracker, infoHash: torrent.infoHash, left: torrent.length, cellular: cellular) }
-            } catch { continue }
-        }
-        guard !peers.isEmpty else { throw TorrentEngineError.noPeers }
+        let swarm = try await Swarm.discover(torrent.announce, hash: torrent.infoHash, left: torrent.length,
+                                             cellular: cellular, status: status)
         var lastError: Error = TorrentEngineError.peerProtocol
-        for peer in peers.prefix(8) {
+        let candidates = swarm.peers.prefix(8)
+        for (i, peer) in candidates.enumerated() {
             try Task.checkCancellation()
+            let label = "Peer \(i + 1) of \(candidates.count)"
+            await status("\(swarm.summary)\n\(label) • Connecting…" + (i == 0 ? "" : "\nPrevious attempt • \(lastError.localizedDescription)"))
+            var attempt: PeerConnection?
             do {
                 let connection = try PeerConnection(address: peer, cellular: cellular)
+                attempt = connection
                 defer { connection.cancel() }
-                try await connection.handshake(infoHash: torrent.infoHash, extensions: true)
-                try await connection.download(torrent: torrent, selected: selected, destination: destination, progress: progress)
+                try await connection.handshake(infoHash: torrent.infoHash, extensions: false)
+                await status("\(swarm.summary)\n\(label) connected • Waiting for upload permission…")
+                try await connection.download(torrent: torrent, selected: selected, destination: destination,
+                    phase: { phase in status("\(swarm.summary)\n\(label) • \(phase)") }, progress: progress)
+                await status(swarm.summary)
                 return
             } catch let error as IndexError { throw error }
-            catch { lastError = error }
+            catch {
+                if attempt?.timedOut == true { lastError = IndexError("Peer did not respond for 25 seconds.") }
+                else { lastError = error }
+            }
         }
-        throw lastError
+        await status(swarm.summary)
+        throw IndexError("All \(candidates.count) peer attempts failed. Last error • \(lastError.localizedDescription)")
     }
 
 }
 
 private final class MagnetMetadataFetcher {
-    func fetch(magnet: URL, cellular: Bool) async throws -> Data {
+    func fetch(magnet: URL, cellular: Bool, status: TorrentStatus) async throws -> Data {
         guard let components = URLComponents(url: magnet, resolvingAgainstBaseURL: false),
               let xt = components.queryItems?.first(where: { $0.name == "xt" })?.value,
               let hashText = xt.split(separator: ":").last,
               let infoHash = Data(hex: String(hashText)), infoHash.count == 20 else { throw TorrentEngineError.invalidMetainfo }
         let trackers = (components.queryItems ?? []).filter { $0.name == "tr" }.compactMap { $0.value }.compactMap(URL.init(string:))
-        for tracker in trackers {
+        let swarm = try await Swarm.discover(trackers, hash: infoHash, left: 1, cellular: cellular, status: status)
+        var last: Error = TorrentEngineError.peerProtocol
+        for (i, peer) in swarm.peers.prefix(8).enumerated() {
             try Task.checkCancellation()
-            let peers: [PeerAddress]?
-            if tracker.scheme?.lowercased() == "udp" {
-                peers = try? await UDPTrackerClient.announce(tracker: tracker, infoHash: infoHash, left: 1, cellular: cellular)
-            } else if tracker.scheme?.lowercased() == "http" || tracker.scheme?.lowercased() == "https" {
-                peers = try? await HTTPTrackerClient.announce(tracker: tracker, infoHash: infoHash, left: 1, cellular: cellular)
-            } else {
-                peers = nil
-            }
-            for peer in (peers ?? []).prefix(8) {
-                do {
-                    let connection = try PeerConnection(address: peer, cellular: cellular)
-                    defer { connection.cancel() }
-                    try await connection.handshake(infoHash: infoHash, extensions: true)
-                    let info = try await connection.fetchMetadata()
-                    guard Data(Insecure.SHA1.hash(data: BencodeWriter.encode(info))) == infoHash else {
-                        throw TorrentEngineError.invalidMetainfo
-                    }
-                    let root: BValue = .dictionary([Data("info".utf8): info, Data("announce".utf8): .bytes(Data(tracker.absoluteString.utf8))])
-                    return BencodeWriter.encode(root)
-                } catch { continue }
-            }
+            await status("\(swarm.summary)\nRequesting metadata from peer \(i + 1)…")
+            do {
+                let connection = try PeerConnection(address: peer, cellular: cellular)
+                defer { connection.cancel() }
+                try await connection.handshake(infoHash: infoHash, extensions: true)
+                let info = try await connection.fetchMetadata()
+                guard Data(Insecure.SHA1.hash(data: BencodeWriter.encode(info))) == infoHash else {
+                    throw TorrentEngineError.invalidMetainfo
+                }
+                let root: BValue = .dictionary([Data("info".utf8): info, Data("announce".utf8): .bytes(Data(trackers[0].absoluteString.utf8)),
+                    Data("announce-list".utf8): .list(trackers.map { .list([.bytes(Data($0.absoluteString.utf8))]) })])
+                return BencodeWriter.encode(root)
+            } catch { last = error }
         }
-        throw TorrentEngineError.noPeers
+        throw IndexError("\(swarm.summary)\nMetadata exchange failed. \(last.localizedDescription)")
     }
 }
 
 private enum HTTPTrackerClient {
-    static func announce(tracker: URL, infoHash: Data, left: Int64, cellular: Bool = true) async throws -> [PeerAddress] {
+    static func announce(tracker: URL, infoHash: Data, left: Int64, cellular: Bool = true) async throws -> TrackerReply {
         guard var components = URLComponents(url: tracker, resolvingAgainstBaseURL: false) else { throw TorrentEngineError.trackerFailed }
         let peerID = Data("-BH0001-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))".utf8)
         let query = "info_hash=\(infoHash.percentEncoded)&peer_id=\(peerID.percentEncoded)&port=6881&uploaded=0&downloaded=0&left=\(left)&compact=1"
         components.percentEncodedQuery = [components.percentEncodedQuery, query].compactMap { $0 }.joined(separator: "&")
         guard let url = components.url else { throw TorrentEngineError.trackerFailed }
         let data = try await fetchHTTP(url, cellular: cellular)
-        var parser = BencodeParser(data: data)
-        guard let parsed = try? parser.parse(), case .dictionary(let root) = parsed, case .bytes(let compact) = root[Data("peers".utf8)] else { throw TorrentEngineError.trackerFailed }
-        guard compact.count >= 6 else { return [] }
-        return stride(from: 0, to: compact.count - 5, by: 6).map { offset in
-            let bytes = Array(compact[offset..<(offset + 6)])
-            return PeerAddress(host: bytes[0...3].map(String.init).joined(separator: "."), port: UInt16(bytes[4]) << 8 | UInt16(bytes[5]))
-        }
+        return try TrackerReply.http(data)
     }
 }
 
 private enum UDPTrackerClient {
-    static func announce(tracker: URL, infoHash: Data, left: Int64, cellular: Bool = true) async throws -> [PeerAddress] {
+    static func announce(tracker: URL, infoHash: Data, left: Int64, cellular: Bool = true) async throws -> TrackerReply {
         guard let host = tracker.host, let portValue = tracker.port, let value = UInt16(exactly: portValue), let port = NWEndpoint.Port(rawValue: value) else { throw TorrentEngineError.trackerFailed }
         let params = NWParameters.udp
         if !cellular { params.prohibitedInterfaceTypes = [.cellular] }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
-        let timeout = Task { try await Task.sleep(for: .seconds(12)); connection.cancel() }
+        let deadline = ContinuousClock.now + .seconds(12)
+        let timeout = Task { try await Task.sleep(until: deadline, clock: .continuous); connection.cancel() }
         defer { timeout.cancel() }
         let queue = DispatchQueue(label: "BookHaven.UDPTracker")
         connection.start(queue: queue)
         defer { connection.cancel() }
         let transaction = UInt32.random(in: 1...UInt32.max)
         let connect = uint64(0x41727101980) + uint32(0) + uint32(transaction)
-        let response = try await exchange(connection: connection, data: connect, queue: queue)
+        let response: Data
+        do { response = try await exchange(connection: connection, data: connect, queue: queue) }
+        catch {
+            if ContinuousClock.now >= deadline { throw IndexError("UDP tracker timed out after 12 seconds.") }
+            throw error
+        }
         guard response.count >= 16, uint32(response, at: 0) == 0, uint32(response, at: 4) == transaction else { throw TorrentEngineError.trackerFailed }
         let peerID = Data("-BH0001-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))".utf8)
         var announce = Data()
@@ -320,14 +411,13 @@ private enum UDPTrackerClient {
         announce.append(infoHash)
         announce.append(peerID)
         announce.append(uint64(0) + uint64(UInt64(max(0, left))) + uint64(0) + uint32(0) + uint32(0) + uint32(transaction) + uint32(UInt32.max) + uint16(6881))
-        let result = try await exchange(connection: connection, data: announce, queue: queue)
-        guard result.count >= 20, uint32(result, at: 0) == 1, uint32(result, at: 4) == transaction else { throw TorrentEngineError.trackerFailed }
-        let compact = Data(result.dropFirst(20))
-        guard compact.count >= 6 else { return [] }
-        return stride(from: 0, to: compact.count - 5, by: 6).map { offset in
-            let bytes = Array(compact[offset..<(offset + 6)])
-            return PeerAddress(host: bytes[0...3].map(String.init).joined(separator: "."), port: UInt16(bytes[4]) << 8 | UInt16(bytes[5]))
+        let result: Data
+        do { result = try await exchange(connection: connection, data: announce, queue: queue) }
+        catch {
+            if ContinuousClock.now >= deadline { throw IndexError("UDP tracker timed out after 12 seconds.") }
+            throw error
         }
+        return try TrackerReply.udp(result, transaction: transaction)
     }
 
     private static func exchange(connection: NWConnection, data: Data, queue: DispatchQueue) async throws -> Data {
@@ -372,6 +462,8 @@ private final class PeerConnection {
     private let queue = DispatchQueue(label: "BookHaven.TorrentPeer")
 
     private var timeout: DispatchWorkItem?
+    private var deadline = ContinuousClock.now
+    var timedOut: Bool { ContinuousClock.now >= deadline }
 
     init(address: PeerAddress, cellular: Bool = true) throws {
         guard let port = NWEndpoint.Port(rawValue: address.port) else { throw TorrentEngineError.peerProtocol }
@@ -384,6 +476,7 @@ private final class PeerConnection {
     private func armTimeout() throws {
         try Task.checkCancellation()
         timeout?.cancel()
+        deadline = ContinuousClock.now + .seconds(25)
         let work = DispatchWorkItem { [connection] in connection.cancel() }
         timeout = work
         queue.asyncAfter(deadline: .now() + 25, execute: work)
@@ -441,9 +534,11 @@ private final class PeerConnection {
         return try parser.parse()
     }
 
-    func download(torrent: TorrentMetainfo, selected: TorrentFile, destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    func download(torrent: TorrentMetainfo, selected: TorrentFile, destination: URL, phase: TorrentStatus, progress: @escaping @Sendable (Double) -> Void) async throws {
         try await sendMessage(id: 2, payload: Data())
         while try await receiveMessage().id != 1 { try Task.checkCancellation() }
+        await phase("Waiting for the first block…")
+        var started = false
         let partial = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         try Data().write(to: partial)
         defer { try? FileManager.default.removeItem(at: partial) }
@@ -481,6 +576,7 @@ private final class PeerConnection {
                 if message.id != 7 { continue }
                 guard let range = outstanding.removeValue(forKey: Data(message.payload.prefix(8))),
                       message.payload.count == 8 + range.count else { throw TorrentEngineError.peerProtocol }
+                if !started { started = true; await phase("Receiving data") }
                 piece.replaceSubrange(range, with: message.payload.dropFirst(8))
                 received += Int64(range.clamped(to: slice).count)
                 let now = ContinuousClock.now

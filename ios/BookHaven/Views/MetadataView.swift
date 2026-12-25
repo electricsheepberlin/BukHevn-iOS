@@ -15,6 +15,7 @@ struct MetadataView: View {
     @State private var pending: Book?
     @State private var worker: Task<Void, Never>?
     @State private var status = ""
+    @State private var swarm = ""
     @State private var free: Int64?
     @State private var progress: Double?
     @State private var fileBytes: Int64?
@@ -30,6 +31,7 @@ struct MetadataView: View {
                     Button("Cancel") { worker?.cancel() }
                 }
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
+                if !swarm.isEmpty { Text(swarm).font(.footnote).textSelection(.enabled) }
             }
             Section("2. Add book records") {
                 NavigationLink("Choose files from a .torrent") { MetadataTorrentView(id: id) }
@@ -103,6 +105,7 @@ struct MetadataView: View {
     }
 
     private func loadInventory(_ url: URL) {
+        swarm = ""
         worker = Task {
             defer { worker = nil }
             status = "Checking inventory…"
@@ -124,13 +127,14 @@ struct MetadataView: View {
     }
 
     private func inspect(_ book: Book, cellular: Bool) {
+        swarm = ""
         worker = Task {
             defer { worker = nil }
             preview = []
             manifest = nil
             status = "Inspecting \(book.title)…"
             do {
-                let bytes = try await TorrentTransferEngine.metadata(book, cellular: cellular)
+                let bytes = try await TorrentTransferEngine.metadata(book, cellular: cellular) { swarm = $0 }
                 let catalog = id
                 preview = try await Task.detached {
                     let torrent = try TorrentMetainfo(data: bytes)
@@ -150,6 +154,7 @@ struct MetadataView: View {
 
     private func run(local: URL? = nil, remote: FileSelection? = nil, cellular: Bool = false) {
         guard worker == nil else { return }
+        swarm = ""
         worker = Task {
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer {
@@ -163,7 +168,7 @@ struct MetadataView: View {
                     fileBytes = remote.size
                     progress = 0
                     status = "Downloading \(remote.name)…"
-                    try await TorrentTransferEngine().download(item: remote, destination: temporary, cellular: cellular, supplied: remote.source == -1 ? manifest : nil) { value in
+                    try await TorrentTransferEngine().download(item: remote, destination: temporary, cellular: cellular, supplied: remote.source == -1 ? manifest : nil, status: { swarm = $0 }) { value in
                         Task { @MainActor in progress = value }
                     }
                 }
@@ -175,6 +180,7 @@ struct MetadataView: View {
                 }
                 status = summary
             } catch {
+                if Task.isCancelled { swarm = "" }
                 status = Task.isCancelled ? "Cancelled." : error.localizedDescription
             }
         }

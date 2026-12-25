@@ -25,6 +25,7 @@ struct IndexedFilesView: View {
     @State private var consent = false
     @State private var allowed = false
     @State private var status = ""
+    @State private var swarm = ""
     @State private var free: Int64?
     @State private var failures = [String]()
     @State private var query = ""
@@ -57,6 +58,7 @@ struct IndexedFilesView: View {
                         .font(.caption)
                     if let worker {
                         ProgressView(status)
+                        if !swarm.isEmpty { Text(swarm).font(.footnote) }
                         Button("Pause indexing") { worker.cancel() }
                     } else {
                         Button(counts.isEmpty ? "Index filenames" : "Index remaining torrents") {
@@ -127,6 +129,7 @@ struct IndexedFilesView: View {
         let token = UUID()
         runID = token
         allowed = cellular
+        swarm = ""
         worker = Task {
             await previous?.value
             failures.removeAll()
@@ -134,14 +137,16 @@ struct IndexedFilesView: View {
             for i in pending {
                 if Task.isCancelled { break }
                 let book = sources[i]
+                swarm = ""
                 status = "Reading \(book.title)"
                 do {
                     let space = try Storage.available()
                     free = space
                     let needed = Storage.estimate(bytes: book.manifestBytes ?? 0, files: book.fileCount ?? 0)
                     try Storage.require(needed, free: space)
-                    let data = try await TorrentTransferEngine.metadata(book, cellular: cellular)
+                    let data = try await TorrentTransferEngine.metadata(book, cellular: cellular) { swarm = $0 }
                     try Task.checkCancellation()
+                    swarm = ""
                     status = "Indexing \(book.title)"
                     let count = try await FileIndex.shared.add(id, source: i, data: data, expected: book.infoHash)
                     counts[i] = count

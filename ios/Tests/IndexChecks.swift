@@ -4,6 +4,27 @@ import zlib
 @main
 struct IndexChecks {
     static func main() async throws {
+        let unknown = try TrackerReply.http(Data("d5:peers0:e".utf8))
+        precondition(unknown.seeders == nil && unknown.peers.isEmpty)
+        let empty = try TrackerReply.http(Data("d8:completei0e5:peers0:e".utf8))
+        precondition(empty.seeders == 0)
+        let peer = Data([192, 0, 2, 1, 26, 225])
+        let http = try TrackerReply.http(Data("d8:completei7e5:peers6:".utf8) + peer + Data([101]))
+        let packet = Data([0,0,0,1, 0,0,0,42, 0,0,0,60, 0,0,0,99, 0,0,0,9]) + peer
+        let udp = try TrackerReply.udp(packet, transaction: 42)
+        precondition(udp.seeders == 9 && http.seeders == 7)
+        var swarm = Swarm()
+        swarm.add(udp)
+        swarm.add(http)
+        precondition(swarm.peers.count == 1 && swarm.seeds == 9 && swarm.replies == 2)
+        do {
+            _ = try TrackerReply.udp(packet, transaction: 41)
+            fatalError("Accepted unrelated UDP reply")
+        } catch is TorrentEngineError {}
+        do {
+            _ = try TrackerReply.http(Data("d14:failure reason6:deniede".utf8))
+            fatalError("Accepted rejected announce")
+        } catch is IndexError {}
         let spare: Int64 = 64 * 1024 * 1024
         try Storage.require(10, free: spare + 10)
         do {

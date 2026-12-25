@@ -23,6 +23,7 @@ struct DownloadJob: Codable, Identifiable, Hashable {
 @MainActor
 final class DownloadQueueStore: ObservableObject {
     @Published private(set) var jobs: [DownloadJob] = []
+    @Published private(set) var swarm: [UUID: String] = [:]
     @Published var errorMessage: String?
     private let key = "bookHaven.downloadJobs"
     private let engine = TorrentTransferEngine()
@@ -50,6 +51,7 @@ final class DownloadQueueStore: ObservableObject {
     func pause(_ job: DownloadJob) {
         activeTasks[job.id]?.cancel()
         activeTasks[job.id] = nil
+        swarm[job.id] = nil
         update(job, status: .paused)
     }
 
@@ -61,6 +63,7 @@ final class DownloadQueueStore: ObservableObject {
     func remove(_ job: DownloadJob) {
         activeTasks[job.id]?.cancel()
         activeTasks[job.id] = nil
+        swarm[job.id] = nil
         jobs.removeAll { $0.id == job.id }
         persist()
     }
@@ -87,9 +90,12 @@ final class DownloadQueueStore: ObservableObject {
 
     private func run(_ job: DownloadJob, item: FileSelection, destination: URL) async {
         guard !Task.isCancelled else { return }
+        swarm[job.id] = nil
         update(job, status: .downloading)
         do {
-            try await engine.download(item: item, destination: destination) { [weak self] progress in
+            try await engine.download(item: item, destination: destination, status: { [weak self] message in
+                if !Task.isCancelled { self?.swarm[job.id] = message }
+            }) { [weak self] progress in
                 Task { @MainActor [weak self] in self?.setProgress(job.id, progress: progress) }
             }
             guard !Task.isCancelled else { return }

@@ -17,6 +17,7 @@ struct MetadataTorrentView: View {
     @State private var free: Int64?
     @State private var worker: Task<Void, Never>?
     @State private var status = ""
+    @State private var swarm = ""
     @State private var progress: Double?
     @State private var active: String?
 
@@ -30,6 +31,7 @@ struct MetadataTorrentView: View {
             Section {
                 Button("Open metadata .torrent") { picker = true }.disabled(worker != nil)
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
+                if !swarm.isEmpty { Text(swarm).font(.footnote).textSelection(.enabled) }
                 if worker != nil {
                     if !queuePosition.isEmpty { Text(queuePosition).font(.subheadline) }
                     if let progress { DownloadMeter(value: progress, size: fileBytes) }
@@ -107,10 +109,12 @@ struct MetadataTorrentView: View {
 
     private func inspect(_ url: URL) {
         let catalog = id
+        swarm = ""
         status = "Checking torrent and indexed filenames…"
         selected.removeAll()
         manifest = nil
         parts = []
+        swarm = ""
         worker = Task {
             defer { worker = nil }
             do {
@@ -156,6 +160,7 @@ struct MetadataTorrentView: View {
     private func run(allowCellular: Bool) {
         guard let manifest, worker == nil else { return }
         let pending = queue
+        swarm = ""
         worker = Task {
             defer {
                 worker = nil
@@ -183,6 +188,7 @@ struct MetadataTorrentView: View {
                 }
                 status = "Imported \(finished) files. Skipped \(pending.count - finished) no longer needed. \(summary)"
             } catch {
+                if Task.isCancelled { swarm = "" }
                 status = Task.isCancelled ? "Stopped. Completed imports saved." : error.localizedDescription
             }
         }
@@ -194,11 +200,12 @@ struct MetadataTorrentView: View {
             active = nil
             try? FileManager.default.removeItem(at: url)
         }
+        swarm = ""
         active = part.id
         status = "Downloading \(part.file.name)…"
         progress = 0
         try await TorrentTransferEngine().download(item: part.file, destination: url,
-            cellular: allowCellular, supplied: data) { value in
+            cellular: allowCellular, supplied: data, status: { swarm = $0 }) { value in
             Task { @MainActor in if active == part.id && progress != nil { progress = value } }
         }
         try Task.checkCancellation()
